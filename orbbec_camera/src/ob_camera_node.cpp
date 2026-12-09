@@ -49,6 +49,12 @@
 
 #include <malloc.h>
 
+// The sync modes are bit flags (up to 1 << 9), outside magic_enum's default scan range.
+template <>
+struct magic_enum::customize::enum_range<OBMultiDeviceSyncMode> {
+  static constexpr bool is_flags = true;
+};
+
 namespace orbbec_camera {
 using namespace std::chrono_literals;
 

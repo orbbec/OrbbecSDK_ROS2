@@ -23,7 +23,11 @@
 #include <regex>
 #include <sstream>
 #include <vector>
+#if __has_include(<magic_enum/magic_enum.hpp>)
 #include <magic_enum/magic_enum.hpp>
+#else
+#include <magic_enum.hpp>
+#endif
 #include "orbbec_camera/utils.h"
 #include <sensor_msgs/point_cloud2_iterator.hpp>
 #include "orbbec_camera/constants.h"
@@ -619,7 +623,7 @@ OB_DEPTH_PRECISION_LEVEL depthPrecisionLevelFromString(
 }
 
 float depthPrecisionFromString(const std::string &depth_precision_level_str) {
-  // covert 0.8mm to 0.8
+  // convert 0.8mm to 0.8
   if (depth_precision_level_str.size() < 2) {
     RCLCPP_WARN_STREAM(rclcpp::get_logger("utils"),
                        "Invalid depth precision level: " << depth_precision_level_str
@@ -723,7 +727,7 @@ std::string intraCameraSyncReferenceToString(int value) {
 }
 
 OB_SAMPLE_RATE sampleRateFromString(std::string &sample_rate) {
-  // covert to lower case
+  // convert to lower case
   std::transform(sample_rate.begin(), sample_rate.end(), sample_rate.begin(), ::tolower);
   if (sample_rate == "1.5625hz") {
     return OB_SAMPLE_RATE_1_5625_HZ;

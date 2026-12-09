@@ -29,7 +29,11 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
+#if __has_include(<magic_enum/magic_enum.hpp>)
 #include <magic_enum/magic_enum.hpp>
+#else
+#include <magic_enum.hpp>
+#endif
 
 #include "orbbec_camera/utils.h"
 #include <filesystem>

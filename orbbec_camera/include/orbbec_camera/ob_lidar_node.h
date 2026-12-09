@@ -61,25 +61,11 @@
 #include <fcntl.h>
 #include <unistd.h>
 
-#if __has_include(<tf2/LinearMath/Quaternion.hpp>)
 #include <tf2/LinearMath/Quaternion.hpp>
 #include <tf2/LinearMath/Vector3.hpp>
-#elif __has_include(<tf2/LinearMath/Quaternion.h>)
-#include <tf2/LinearMath/Quaternion.h>
-#include <tf2/LinearMath/Vector3.h>
-#else
-#error "No compatible tf2 LinearMath headers found"
-#endif
 
-#if __has_include(<tf2_ros/static_transform_broadcaster.hpp>)
 #include <tf2_ros/static_transform_broadcaster.hpp>
 #include <tf2_ros/transform_broadcaster.hpp>
-#elif __has_include(<tf2_ros/static_transform_broadcaster.h>)
-#include <tf2_ros/static_transform_broadcaster.h>
-#include <tf2_ros/transform_broadcaster.h>
-#else
-#error "No compatible tf2_ros broadcaster headers found"
-#endif
 
 #if __has_include(<cv_bridge/cv_bridge.hpp>)
 #include <cv_bridge/cv_bridge.hpp>

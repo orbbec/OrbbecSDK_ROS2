@@ -14,7 +14,11 @@
  * limitations under the License.
  *******************************************************************************/
 
+#if __has_include(<cv_bridge/cv_bridge.hpp>)
 #include <cv_bridge/cv_bridge.hpp>
+#elif __has_include(<cv_bridge/cv_bridge.h>)
+#include <cv_bridge/cv_bridge.h>
+#endif
 #include <sensor_msgs/image_encodings.hpp>
 
 #include <opencv2/opencv.hpp>

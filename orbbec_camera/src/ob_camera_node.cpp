@@ -29,7 +29,11 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
+#if __has_include(<magic_enum/magic_enum.hpp>)
 #include <magic_enum/magic_enum.hpp>
+#else
+#include <magic_enum.hpp>
+#endif
 
 #include "orbbec_camera/utils.h"
 #include <filesystem>
@@ -44,6 +48,12 @@
 #endif
 
 #include <malloc.h>
+
+// The sync modes are bit flags (up to 1 << 9), outside magic_enum's default scan range.
+template <>
+struct magic_enum::customize::enum_range<OBMultiDeviceSyncMode> {
+  static constexpr bool is_flags = true;
+};
 
 namespace orbbec_camera {
 using namespace std::chrono_literals;

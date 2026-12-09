@@ -48,6 +48,7 @@ set(dependencies
     Threads
     diagnostic_updater
     diagnostic_msgs
+    magic_enum
     statistics_msgs
     yaml-cpp
     camera_calibration_parsers
@@ -247,6 +248,7 @@ macro(add_orbbec_executable TARGET SOURCE)
         ${OpenCV_LIBS}
         ${PROJECT_NAME}
         OrbbecSDK
+        magic_enum::magic_enum
         yaml-cpp
     )
 endmacro()
@@ -276,6 +278,7 @@ target_link_libraries(${PROJECT_NAME}
     ${std_srvs_TARGETS}
     ament_index_cpp::ament_index_cpp
     Eigen3::Eigen
+    magic_enum::magic_enum
     OpenSSL::Crypto
     OrbbecSDK
     Threads::Threads
@@ -396,6 +399,7 @@ target_link_libraries(multi_save_rgbir
     ${orbbec_camera_msgs_TARGETS}
     ${std_srvs_TARGETS}
     Eigen3::Eigen
+    magic_enum::magic_enum
     OpenSSL::Crypto
     OrbbecSDK
     rclcpp::rclcpp

@@ -299,6 +299,7 @@ typedef enum {
     OB_FORMAT_LIDAR_SPHERE_POINT = 36, /**< Spherical coordinate point format with LiDAR information, @ref OBLiDARSpherePoint */
     OB_FORMAT_LIDAR_SCAN         = 37, /**< LiDAR single-line scan mode data format, @ref OBLiDARScanPoint */
     OB_FORMAT_LIDAR_CALIBRATION  = 38, /**< LiDAR calibration mode point format */
+    OB_FORMAT_RW10               = 39, /**< Unpacked RAW10 format, 16-bit per pixel with the low 10 bits valid */
 } OBFormat,
     ob_format;
 
@@ -791,6 +792,22 @@ typedef struct {
 } OBDeviceTemperature, ob_device_temperature, DEVICE_TEMPERATURE;
 
 /**
+ * @brief Left and right RGB sensor temperatures (unit: Celsius)
+ */
+typedef struct {
+    float rgbLeftTemp;   ///< Left RGB temperature
+    float rgbRightTemp;  ///< Right RGB temperature
+} OBDeviceRgbTemperature, ob_device_rgb_temperature, DEVICE_RGB_TEMPERATURE;
+
+/**
+ * @brief Temperature compensation coefficients of the device
+ */
+typedef struct {
+    float rgbLeftCompCoef;   ///< Left RGB temperature compensation coefficient
+    float rgbRightCompCoef;  ///< Right RGB temperature compensation coefficient
+} OBDeviceTemperatureCoeff, ob_device_temperature_coeff, DEVICE_TEMPERATURE_COEFF;
+
+/**
  * @brief Enumeration for depth crop modes
  */
 typedef enum {
@@ -1129,6 +1146,26 @@ typedef enum {
     OB_CUSTOM_DEPTH_WORK_MODE = 1,
 } OBDepthWorkModeTag,
     ob_depth_work_mode_tag;
+
+/**
+ * @brief Stereo model variants used for depth generation.
+ */
+typedef enum {
+    OB_STEREO_MODEL_SMALL  = 0,
+    OB_STEREO_MODEL_MEDIUM = 1,
+    OB_STEREO_MODEL_LARGE  = 2,
+} OBStereoModelType,
+    ob_stereo_model_type;
+
+/**
+ * @brief Stereo rectification geometry mode.
+ * @note Selects the rectified output geometry. It does not enable or disable rectification.
+ */
+typedef enum {
+    OB_STEREO_RECTIFY_MODE_CROP     = 0,
+    OB_STEREO_RECTIFY_MODE_PRESERVE = 1,
+} OBStereoRectifyMode,
+    ob_stereo_rectify_mode;
 
 /**
  * @brief Depth work mode

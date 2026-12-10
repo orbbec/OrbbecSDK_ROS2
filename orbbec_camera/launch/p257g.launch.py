@@ -122,7 +122,8 @@ def generate_launch_description():
         DeclareLaunchArgument('left_color_height', default_value='0'),
         DeclareLaunchArgument('left_color_fps', default_value='0'),
         DeclareLaunchArgument('left_color_format', default_value='',
-                              description='Empty uses RGB for alignment and YUYV otherwise.'),
+                              description='Empty uses RGB for alignment and YUYV otherwise. '
+                                          'RAW10 publishes grayscale.'),
         DeclareLaunchArgument('enable_left_color', default_value='true'),
         DeclareLaunchArgument('left_color_qos', default_value='default'),
         DeclareLaunchArgument('left_color_qos_history', default_value='default'),

@@ -106,10 +106,11 @@ bool isEnhancedDepthColorFormatSupported(OBFormat format) {
 }
 
 bool isPhysisRawColor(uint32_t pid, OBFrameType type, OBFormat format) {
-  return (format == OB_FORMAT_Y10 || format == OB_FORMAT_RW16) &&
-         ((pid == PHYSIS_257G_PID &&
-           (type == OB_FRAME_COLOR_LEFT || type == OB_FRAME_COLOR_RIGHT)) ||
-          (pid == PHYSIS_157G_PID && type == OB_FRAME_COLOR));
+  if (pid == PHYSIS_257G_PID && (type == OB_FRAME_COLOR_LEFT || type == OB_FRAME_COLOR_RIGHT)) {
+    return format == OB_FORMAT_RW10 || format == OB_FORMAT_Y10 || format == OB_FORMAT_RW16;
+  }
+  return pid == PHYSIS_157G_PID && type == OB_FRAME_COLOR &&
+         (format == OB_FORMAT_Y10 || format == OB_FORMAT_RW16);
 }
 
 bool convertUnpackedRaw10ToMono8(const uint8_t *data, size_t data_size, int width, int height,
@@ -4575,8 +4576,8 @@ void OBCameraNode::updateImageConfig(const stream_index_pair &stream_index) {
     if (enable_stream_[stream_index] && (enable_undistortion_[stream_index] || decimation ||
                                          depth_registration_ || enable_colored_point_cloud_)) {
       throw StreamConfigurationError(
-          "P257G/P157G Y10/RW16 supports grayscale output only; disable color undistortion, "
-          "color decimation, alignment and colored point cloud, or use YUYV");
+          "Physis raw color supports grayscale output only; disable color undistortion, "
+          "color decimation, alignment and colored point cloud, or use RGB or YUYV");
     }
     image_format_[stream_index] = CV_8UC1;
     encoding_[stream_index] = sensor_msgs::image_encodings::MONO8;
@@ -6459,6 +6460,15 @@ void OBCameraNode::setupPublishers() {
 
 void OBCameraNode::syncSoftwareAlignment() {
   if (depth_registration_ && align_mode_ == "SW") {
+    if (pid_ == PHYSIS_257G_PID) {
+      for (const auto &stream : {COLOR_LEFT, COLOR_RIGHT}) {
+        if (enable_stream_.at(stream) &&
+            isPhysisRawColor(pid_, STREAM_TYPE_TO_FRAME_TYPE.at(stream.first),
+                             format_.at(stream))) {
+          throw StreamConfigurationError("P257G raw color does not support software alignment");
+        }
+      }
+    }
     if (!align_filter_) {
       align_filter_ = std::make_unique<ob::Align>(align_target_stream_);
       RCLCPP_INFO_STREAM(logger_, "set align mode to " << align_mode_);

@@ -279,6 +279,8 @@ class OBCameraNode {
 
   void setupDevices();
 
+  void setupPhysisDepth();
+
   void loadConfigJson();
 
   void captureInitialRosParameters();
@@ -340,6 +342,7 @@ class OBCameraNode {
   void setupTopics();
 
   void setupImagePublisher(const stream_index_pair& stream_index);
+  const std::string& imageStreamName(const stream_index_pair& stream_index) const;
 
   rmw_qos_profile_t getImageQosProfile(const stream_index_pair& stream_index) const;
 
@@ -940,8 +943,11 @@ class OBCameraNode {
   bool enable_left_ir_sequence_id_filter_ = false;
   int left_ir_sequence_id_filter_id_ = -1;
   bool enable_frame_sync_ = false;
-  // Only for Gemini2 device
   std::string disparity_to_depth_mode_;
+  std::string stereo_model_type_;
+  std::string stereo_rectify_mode_;
+  int confidence_threshold_ = -1;
+  bool physis_raw_disparity_ = false;
   std::string depth_work_mode_;
   std::string preset_resolution_config_;
   OBMultiDeviceSyncMode sync_mode_ = OBMultiDeviceSyncMode::OB_MULTI_DEVICE_SYNC_MODE_FREE_RUN;

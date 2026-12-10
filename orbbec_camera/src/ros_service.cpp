@@ -849,6 +849,11 @@ void OBCameraNode::setImageRegistrationModeCallback(
 
   std::lock_guard<decltype(device_lock_)> lock(device_lock_);
 
+  if (mode != "OFF" && physis_raw_disparity_) {
+    response->success = false;
+    response->message = "P257G raw disparity does not support image registration";
+    return;
+  }
   if (mode != "OFF" && (!enable_stream_[COLOR] || !enable_stream_[DEPTH])) {
     response->success = false;
     response->message =
@@ -1806,10 +1811,11 @@ void OBCameraNode::getDeviceConfigCallback(const std::shared_ptr<GetDeviceConfig
   };
 
   try {
-    if (can_read(OB_PROP_DISPARITY_TO_DEPTH_BOOL) &&
+    const bool can_read_hardware_depth = can_read(OB_PROP_DISPARITY_TO_DEPTH_BOOL);
+    if ((can_read_hardware_depth || pid_ == PHYSIS_257G_PID) &&
         can_read(OB_PROP_SDK_DISPARITY_TO_DEPTH_BOOL)) {
       response->disparity_to_depth_mode = disparityToDepthModeToString(
-          device_->getBoolProperty(OB_PROP_DISPARITY_TO_DEPTH_BOOL),
+          can_read_hardware_depth && device_->getBoolProperty(OB_PROP_DISPARITY_TO_DEPTH_BOOL),
           device_->getBoolProperty(OB_PROP_SDK_DISPARITY_TO_DEPTH_BOOL));
     }
   } catch (const ob::Error& e) {

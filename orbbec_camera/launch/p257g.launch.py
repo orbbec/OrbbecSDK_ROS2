@@ -51,6 +51,7 @@ def load_parameters(args, values):
         'log_level', 'log_file_name', 'frame_timestamp_csv_file',
         'timestamp_clock_type', 'frame_aggregate_mode',
         'accel_rate', 'accel_range', 'gyro_rate', 'gyro_range',
+        'stereo_model_type', 'stereo_rectify_mode', 'disparity_to_depth_mode',
     }
     float_params = {'tf_publish_rate', 'diagnostic_period', 'time_sync_period',
                     'linear_accel_cov', 'angular_vel_cov'}
@@ -74,6 +75,8 @@ def load_parameters(args, values):
                 parameters[arg.name] = value
             else:
                 parameters[arg.name] = [str(value)]
+        elif arg.name == 'confidence_threshold':
+            parameters[arg.name] = int(str(value))
         elif arg.name in string_params or arg.name.endswith(('_format', '_qos', '_qos_history')):
             parameters[arg.name] = ParameterValue(str(value), value_type=str)
         elif arg.name in float_params:
@@ -150,6 +153,17 @@ def generate_launch_description():
         DeclareLaunchArgument('.depth.image_raw.format', default_value='png'),
         DeclareLaunchArgument('.depth.image_raw.compressed.format', default_value='png'),
         DeclareLaunchArgument('enable_confidence', default_value='true'),
+        # Apply stereo settings before starting the depth stream.
+        DeclareLaunchArgument('stereo_model_type', default_value='',
+                              description='small, medium or large. Empty keeps the SDK setting.'),
+        DeclareLaunchArgument('stereo_rectify_mode', default_value='',
+                              description='crop or preserve. Empty keeps the SDK setting.'),
+        DeclareLaunchArgument('confidence_threshold', default_value='-1',
+                              description='0 to 255. -1 keeps the SDK setting.'),
+        DeclareLaunchArgument(
+            'disparity_to_depth_mode', default_value='',
+            description='SW publishes depth/image_raw. disable publishes disparity/image_raw. '
+                        'Empty keeps the SDK setting.'),
         DeclareLaunchArgument('enable_sync_output_accel_gyro', default_value='false'),
         DeclareLaunchArgument('enable_accel', default_value='false'),
         DeclareLaunchArgument('enable_accel_data_correction', default_value='true'),

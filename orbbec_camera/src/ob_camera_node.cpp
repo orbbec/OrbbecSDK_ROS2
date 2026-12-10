@@ -977,6 +977,97 @@ void OBCameraNode::clean() noexcept {
   cleaning_.store(false);
 }
 
+void OBCameraNode::setupPhysisDepth() {
+  const auto model_name = lowerParameterValue(stereo_model_type_);
+  const auto rectify_name = lowerParameterValue(stereo_rectify_mode_);
+  const auto depth_mode = lowerParameterValue(disparity_to_depth_mode_);
+  static const std::map<std::string, OBStereoModelType> models{{"small", OB_STEREO_MODEL_SMALL},
+                                                               {"medium", OB_STEREO_MODEL_MEDIUM},
+                                                               {"large", OB_STEREO_MODEL_LARGE}};
+  static const std::map<std::string, OBStereoRectifyMode> rectify_modes{
+      {"crop", OB_STEREO_RECTIFY_MODE_CROP}, {"preserve", OB_STEREO_RECTIFY_MODE_PRESERVE}};
+  const auto model = models.find(model_name);
+  const auto rectify = rectify_modes.find(rectify_name);
+  if (!model_name.empty() && model == models.end()) {
+    throw StreamConfigurationError("P257G stereo_model_type must be small, medium, large or empty");
+  }
+  if (!rectify_name.empty() && rectify == rectify_modes.end()) {
+    throw StreamConfigurationError("P257G stereo_rectify_mode must be crop, preserve or empty");
+  }
+  if (!depth_mode.empty() && depth_mode != "sw" && depth_mode != "disable") {
+    throw StreamConfigurationError("P257G disparity_to_depth_mode must be SW, disable or empty");
+  }
+
+  constexpr auto depth_property = OB_PROP_SDK_DISPARITY_TO_DEPTH_BOOL;
+  constexpr auto threshold_property = OB_PROP_CONFIDENCE_STREAM_FILTER_THRESHOLD_INT;
+  try {
+    if (confidence_threshold_ != -1) {
+      const auto range = device_->getIntPropertyRange(threshold_property);
+      if (confidence_threshold_ < range.min || confidence_threshold_ > range.max ||
+          (range.step > 0 && (confidence_threshold_ - range.min) % range.step != 0)) {
+        throw StreamConfigurationError(
+            "P257G confidence_threshold must be in [" + std::to_string(range.min) + ", " +
+            std::to_string(range.max) + "] with SDK step " + std::to_string(range.step));
+      }
+    }
+
+    if (model != models.end()) {
+      device_->setStereoModel(model->second);
+      if (device_->getStereoModelType() != model->second) {
+        throw StreamConfigurationError("P257G stereo_model_type readback does not match " +
+                                       model_name);
+      }
+      RCLCPP_INFO_STREAM(logger_, "P257G stereo_model_type: " << model_name);
+    }
+    if (rectify != rectify_modes.end()) {
+      device_->setStereoRectifyMode(rectify->second);
+      if (device_->getStereoRectifyMode() != rectify->second) {
+        throw StreamConfigurationError("P257G stereo_rectify_mode readback does not match " +
+                                       rectify_name);
+      }
+      RCLCPP_INFO_STREAM(logger_, "P257G stereo_rectify_mode: " << rectify_name);
+    }
+    if (confidence_threshold_ != -1) {
+      device_->setIntProperty(threshold_property, confidence_threshold_);
+      if (device_->getIntProperty(threshold_property) != confidence_threshold_) {
+        throw StreamConfigurationError(
+            "P257G confidence_threshold readback does not match request");
+      }
+      RCLCPP_INFO_STREAM(logger_, "P257G confidence_threshold: " << confidence_threshold_);
+    }
+
+    if (!depth_mode.empty()) {
+      device_->setBoolProperty(depth_property, depth_mode == "sw");
+    }
+    const bool metric_depth = device_->getBoolProperty(depth_property);
+    if (!depth_mode.empty() && metric_depth != (depth_mode == "sw")) {
+      throw StreamConfigurationError(
+          "P257G disparity_to_depth_mode readback does not match request");
+    }
+    disparity_to_depth_mode_ = metric_depth ? "SW" : "disable";
+    physis_raw_disparity_ = !metric_depth;
+    RCLCPP_INFO_STREAM(logger_, "P257G disparity_to_depth_mode: " << disparity_to_depth_mode_);
+  } catch (const ob::Error &e) {
+    throw StreamConfigurationError("Failed to configure P257G depth: " +
+                                   orbbec_camera::formatObErrorWithStatus(e));
+  }
+
+  if (physis_raw_disparity_) {
+    if (enable_point_cloud_ || enable_colored_point_cloud_ || depth_registration_ ||
+        enable_d2c_viewer_ || colorizer_mode_ != "none" || enable_enhanced_depth_.load() ||
+        enable_undistortion_[DEPTH]) {
+      RCLCPP_WARN(logger_, "P257G raw disparity disables point clouds and metric depth processing");
+    }
+    enable_point_cloud_ = false;
+    enable_colored_point_cloud_ = false;
+    depth_registration_ = false;
+    enable_d2c_viewer_ = false;
+    colorizer_mode_ = "none";
+    enable_undistortion_[DEPTH] = false;
+    enable_enhanced_depth_.store(false);
+  }
+}
+
 void OBCameraNode::setupDevices() {
   if (is_playback_device_ && (!depth_work_mode_.empty() || !device_preset_.empty())) {
     RCLCPP_INFO_STREAM(logger_, "Skip device preset selection during bag playback");
@@ -1202,13 +1293,21 @@ void OBCameraNode::setupDevices() {
       });
     }
   }
+  if (pid_ == PHYSIS_257G_PID) {
+    if (sensors_.count(DEPTH)) {
+      setupPhysisDepth();
+    } else if (!stereo_model_type_.empty() || !stereo_rectify_mode_.empty() ||
+               confidence_threshold_ != -1 || !disparity_to_depth_mode_.empty()) {
+      throw StreamConfigurationError("P257G stereo settings require an SDK depth sensor");
+    }
+  }
   if (depth_registration_ && align_mode_ == "SW") {
     RCLCPP_DEBUG_STREAM(logger_, "Create align filter");
     align_filter_ = std::make_unique<ob::Align>(align_target_stream_);
     RCLCPP_INFO_STREAM(logger_, "set align mode to " << align_mode_);
   }
-  if (should_apply_launch_config("disparity_to_depth_mode") && !disparity_to_depth_mode_.empty() &&
-      sensors_.find(DEPTH) != sensors_.end() &&
+  if (pid_ != PHYSIS_257G_PID && should_apply_launch_config("disparity_to_depth_mode") &&
+      !disparity_to_depth_mode_.empty() && sensors_.find(DEPTH) != sensors_.end() &&
       device_->isPropertySupported(OB_PROP_DISPARITY_TO_DEPTH_BOOL, OB_PERMISSION_READ_WRITE) &&
       device_->isPropertySupported(OB_PROP_SDK_DISPARITY_TO_DEPTH_BOOL, OB_PERMISSION_READ_WRITE)) {
     TRY_EXECUTE_BLOCK({
@@ -5083,10 +5182,22 @@ void OBCameraNode::getParameters() {
             << colorizer_mode_ << "'. Disabling enable_d2c_viewer.");
     enable_d2c_viewer_ = false;
   }
-  setAndGetNodeParameter<std::string>(disparity_to_depth_mode_, "disparity_to_depth_mode", "");
-  disparity_to_depth_mode_ =
-      normalizeClosedSetParameterValue(logger_, "disparity_to_depth_mode", disparity_to_depth_mode_,
-                                       {"", "HW", "SW", "disable"}, "");
+  rcl_interfaces::msg::ParameterDescriptor startup_depth_setting;
+  startup_depth_setting.read_only = pid_ == PHYSIS_257G_PID && !is_playback_device_;
+  setAndGetNodeParameter<std::string>(disparity_to_depth_mode_, "disparity_to_depth_mode", "",
+                                      startup_depth_setting);
+  if (startup_depth_setting.read_only) {
+    setAndGetNodeParameter<std::string>(stereo_model_type_, "stereo_model_type", "",
+                                        startup_depth_setting);
+    setAndGetNodeParameter<std::string>(stereo_rectify_mode_, "stereo_rectify_mode", "",
+                                        startup_depth_setting);
+    setAndGetNodeParameter<int>(confidence_threshold_, "confidence_threshold", -1,
+                                startup_depth_setting);
+  } else {
+    disparity_to_depth_mode_ =
+        normalizeClosedSetParameterValue(logger_, "disparity_to_depth_mode",
+                                         disparity_to_depth_mode_, {"", "HW", "SW", "disable"}, "");
+  }
   setAndGetNodeParameter<std::string>(depth_filter_config_, "depth_filter_config", "");
   if (!depth_filter_config_.empty()) {
     enable_depth_filter_ = true;
@@ -5434,7 +5545,9 @@ void OBCameraNode::setupTopics() {
     loadConfigJson();
     syncConfigJsonApplicationConfig();
     setupDevices();
-    setupDepthPostProcessFilter();
+    if (!physis_raw_disparity_) {
+      setupDepthPostProcessFilter();
+    }
     setupColorPostProcessFilter();
     setupIrPostProcessFilter();
     setupRightIrPostProcessFilter();
@@ -6014,9 +6127,17 @@ std::string OBCameraNode::resolveStreamStatusTopic(const std::string &topic_name
                                 node_->get_namespace(), 0);
 }
 
+const std::string &OBCameraNode::imageStreamName(const stream_index_pair &stream_index) const {
+  static const std::string disparity = "disparity";
+  return physis_raw_disparity_ && stream_index == DEPTH ? disparity : stream_name_.at(stream_index);
+}
+
 std::vector<std::string> OBCameraNode::compressedStreamStatusTopics(
     const stream_index_pair &stream_index) const {
-  const std::string topic = stream_name_.at(stream_index) + "/image_raw";
+  if (physis_raw_disparity_ && stream_index == DEPTH) {
+    return {};
+  }
+  const std::string topic = imageStreamName(stream_index) + "/image_raw";
   return {topic + "/compressed", topic + "/compressedDepth", topic + "/theora"};
 }
 
@@ -6071,7 +6192,7 @@ void OBCameraNode::fillStreamStatus(orbbec_camera_msgs::msg::DeviceStatus &statu
 }
 
 void OBCameraNode::setupImagePublisher(const stream_index_pair &stream_index) {
-  const std::string topic = stream_name_[stream_index] + "/image_raw";
+  const std::string topic = imageStreamName(stream_index) + "/image_raw";
   removeStreamStatus(topic);
   for (const auto &transport_topic : compressedStreamStatusTopics(stream_index)) {
     removeStreamStatus(transport_topic);
@@ -6088,8 +6209,9 @@ void OBCameraNode::setupImagePublisher(const stream_index_pair &stream_index) {
   const bool is_mjpg_color_stream =
       (stream_index == COLOR || stream_index == COLOR_LEFT || stream_index == COLOR_RIGHT) &&
       format_[stream_index] == OB_FORMAT_MJPG;
-  const bool uses_image_transport = !use_intra_process_;
-  if (use_intra_process_) {
+  const bool uses_image_transport =
+      !use_intra_process_ && !(physis_raw_disparity_ && stream_index == DEPTH);
+  if (!uses_image_transport) {
     releaseGlobalImageTransportPublisher(*node_, topic);
     image_publishers_[stream_index] =
         std::make_shared<image_rcl_publisher>(*node_, topic, image_qos_profile);
@@ -6200,7 +6322,7 @@ void OBCameraNode::setupPublishers() {
     if (!enable_stream_[stream_index]) {
       continue;
     }
-    std::string name = stream_name_[stream_index];
+    const auto &name = imageStreamName(stream_index);
     setupImagePublisher(stream_index);
 
     std::string topic = name + "/camera_info";
@@ -7079,9 +7201,13 @@ void OBCameraNode::onNewFrameSetCallback(std::shared_ptr<ob::FrameSet> frame_set
     if (depth_frame) {
       setDisparitySearchOffset();
       setDepthAutoExposureROI();
-      depth_frame = processDepthFrameFilter(depth_frame);
+      if (!physis_raw_disparity_) {
+        depth_frame = processDepthFrameFilter(depth_frame);
+        if (depth_frame) {
+          frame_set->pushFrame(depth_frame);
+        }
+      }
       if (depth_frame) {
-        frame_set->pushFrame(depth_frame);
         fps_counter_depth_->tick();
       }
     }
@@ -7639,11 +7765,12 @@ void OBCameraNode::onNewFrameCallback(const std::shared_ptr<ob::Frame> &frame,
       compressed_image_publishers_.count(stream_index) > 0 &&
       compressed_image_publishers_.at(stream_index);
   const bool has_image_subscriber = image_publishers_[stream_index]->get_subscription_count() > 0;
-  const bool uses_image_transport = !use_intra_process_;
-  const bool has_raw_image_subscriber = uses_image_transport
-                                            ? node_->count_subscribers(resolveStreamStatusTopic(
-                                                  stream_name_[stream_index] + "/image_raw")) > 0
-                                            : has_image_subscriber;
+  const bool raw_disparity = physis_raw_disparity_ && stream_index == DEPTH;
+  const bool uses_image_transport = !use_intra_process_ && !raw_disparity;
+  const auto image_topic = imageStreamName(stream_index) + "/image_raw";
+  const bool has_raw_image_subscriber =
+      uses_image_transport ? node_->count_subscribers(resolveStreamStatusTopic(image_topic)) > 0
+                           : has_image_subscriber;
   const bool has_compressed_image_subscriber =
       hasPassthroughCompressedImageSubscriber(stream_index);
   const bool has_image_transport_subscriber = uses_image_transport && has_image_subscriber;
@@ -7777,6 +7904,12 @@ void OBCameraNode::onNewFrameCallback(const std::shared_ptr<ob::Frame> &frame,
   if (image.empty() || image.cols != width || image.rows != height) {
     image.create(height, width, image_format_[stream_index]);
   }
+  if (raw_disparity && (video_frame->getFormat() != OB_FORMAT_Y16 || !video_frame->getData() ||
+                        video_frame->getDataSize() != image.total() * image.elemSize())) {
+    RCLCPP_ERROR_THROTTLE(logger_, *node_->get_clock(), 1000, "Invalid P257G raw disparity frame");
+    record_image_publish_skipped();
+    return;
+  }
   if (isPhysisRawColor(pid_, frame->getType(), frame->getFormat())) {
     if (!convertUnpackedRaw10ToMono8(static_cast<const uint8_t *>(video_frame->getData()),
                                      video_frame->getDataSize(), width, height, image)) {
@@ -7821,7 +7954,7 @@ void OBCameraNode::onNewFrameCallback(const std::shared_ptr<ob::Frame> &frame,
   cv::Mat image_to_publish = image;
   std::string image_encoding = encoding_[stream_index];
   uint32_t image_step = width * unit_step_size_[stream_index];
-  if (stream_index == DEPTH) {
+  if (stream_index == DEPTH && !raw_disparity) {
     auto depth_scale = video_frame->as<ob::DepthFrame>()->getValueScale();
     image = image * depth_scale;
     image_to_publish = image;
@@ -7858,12 +7991,11 @@ void OBCameraNode::onNewFrameCallback(const std::shared_ptr<ob::Frame> &frame,
                                                    getSteadyNowUs());
     }
     if (has_raw_image_subscriber) {
-      recordStreamStatus(stream_name_[stream_index] + "/image_raw", image_msg->header.stamp);
+      recordStreamStatus(image_topic, image_msg->header.stamp);
     }
     if (has_image_transport_subscriber) {
       for (const auto &topic : compressedStreamStatusTopics(stream_index)) {
-        if (has_explicit_compressed_publisher &&
-            topic == stream_name_[stream_index] + "/image_raw/compressed") {
+        if (has_explicit_compressed_publisher && topic == image_topic + "/compressed") {
           continue;
         }
         if (node_->count_subscribers(resolveStreamStatusTopic(topic)) > 0) {
@@ -7965,7 +8097,7 @@ void OBCameraNode::saveImageToFile(const stream_index_pair &stream_index, const 
     ss << "_" << std::setw(6) << std::setfill('0') << us.count();
     const auto output_directory = std::filesystem::current_path() / "image";
     auto fps = fps_[stream_index];
-    const std::string file_name = stream_name_[stream_index] + "_" +
+    const std::string file_name = imageStreamName(stream_index) + "_" +
                                   std::to_string(image_msg.width) + "x" +
                                   std::to_string(image_msg.height) + "_" + std::to_string(fps) +
                                   "hz_" + ss.str() + "_" + std::to_string(index);
@@ -8010,7 +8142,7 @@ void OBCameraNode::saveImageToFile(const stream_index_pair &stream_index, const 
     }
 
     cv::Mat png_image = image_to_save.empty() ? raw_image : image_to_save;
-    if (stream_index == DEPTH && colorizer_mode_ == "none") {
+    if (stream_index == DEPTH && !physis_raw_disparity_ && colorizer_mode_ == "none") {
       // Keep the ROS topic raw in none mode, but save a viewable depth preview.
       auto depth_preview = colorizeDepthImage(png_image, "gray");
       if (!depth_preview.empty()) {

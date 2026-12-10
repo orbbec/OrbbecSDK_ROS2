@@ -406,7 +406,8 @@ class OBCameraNode {
       const std::shared_ptr<ob::FrameSet>& frame_set);
   bool convertEnhancedDepthColorFrame(const std::shared_ptr<ob::FrameSet>& frame_set);
   void setupConfidencePublishers();
-  void publishConfidenceFrame(const std::shared_ptr<ob::Frame>& confidence_frame);
+  void publishConfidenceFrame(const std::shared_ptr<ob::Frame>& confidence_frame,
+                              int64_t arrival_system_us = 0, int64_t arrival_steady_us = 0);
 
   void setupCameraInfo();
 

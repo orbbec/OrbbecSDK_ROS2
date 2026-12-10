@@ -5,6 +5,7 @@
 #include <atomic>
 #include <cstdint>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 
@@ -27,6 +28,7 @@ class TimestampCsvLogger {
     bool depth_enabled = false;
     bool left_ir_enabled = false;
     bool right_ir_enabled = false;
+    bool confidence_supported = false;
     bool imu_sync_enabled = false;
     bool accel_enabled = false;
     bool gyro_enabled = false;
@@ -68,6 +70,7 @@ class TimestampCsvLogger {
   ImuTimestampCsvLogger *standaloneImuLoggerForStream(OBStreamType stream_type) const;
 
   rclcpp::Logger logger_;
+  const std::string confidence_csv_file_path_;
   std::atomic_bool shutdown_requested_{false};
   std::unique_ptr<FrameTimestampCsvLogger> synced_image_logger_;
   std::unique_ptr<FrameTimestampCsvLogger> color_logger_;
@@ -76,6 +79,8 @@ class TimestampCsvLogger {
   std::unique_ptr<FrameTimestampCsvLogger> depth_logger_;
   std::unique_ptr<FrameTimestampCsvLogger> left_ir_logger_;
   std::unique_ptr<FrameTimestampCsvLogger> right_ir_logger_;
+  mutable std::mutex confidence_logger_mutex_;
+  std::unique_ptr<FrameTimestampCsvLogger> confidence_logger_;
   std::unique_ptr<ImuTimestampCsvLogger> synced_imu_logger_;
   std::unique_ptr<ImuTimestampCsvLogger> accel_logger_;
   std::unique_ptr<ImuTimestampCsvLogger> gyro_logger_;

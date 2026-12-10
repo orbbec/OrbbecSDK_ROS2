@@ -798,6 +798,7 @@ OBCameraNode::OBCameraNode(rclcpp::Node *node, std::shared_ptr<ob::Device> devic
     timestamp_config.depth_enabled = enable_stream_[DEPTH];
     timestamp_config.left_ir_enabled = enable_stream_[INFRA1];
     timestamp_config.right_ir_enabled = enable_stream_[INFRA2];
+    timestamp_config.confidence_supported = enable_sdk_confidence_ || isLingBotSupportedPID(pid_);
     timestamp_config.imu_sync_enabled = enable_sync_output_accel_gyro_;
     timestamp_config.accel_enabled = enable_stream_[ACCEL];
     timestamp_config.gyro_enabled = enable_stream_[GYRO];
@@ -6055,12 +6056,24 @@ void OBCameraNode::setupConfidencePublishers() {
       });
 }
 
-void OBCameraNode::publishConfidenceFrame(const std::shared_ptr<ob::Frame> &confidence_frame) {
+void OBCameraNode::publishConfidenceFrame(const std::shared_ptr<ob::Frame> &confidence_frame,
+                                          int64_t arrival_system_us, int64_t arrival_steady_us) {
   if (!confidence_frame || !confidence_frame->is<ob::VideoFrame>()) {
     return;
   }
+  if (timestamp_csv_logger_ && arrival_system_us == 0) {
+    arrival_system_us = getSystemNowUs();
+    arrival_steady_us = getSteadyNowUs();
+  }
+  const auto record_arrival = [&](bool published) {
+    if (timestamp_csv_logger_) {
+      timestamp_csv_logger_->recordImageFrameArrival(
+          OB_STREAM_CONFIDENCE, confidence_frame, arrival_system_us, arrival_steady_us, published);
+    }
+  };
   setupConfidencePublishers();
   if (!confidence_image_publisher_ || confidence_image_publisher_->get_subscription_count() == 0) {
+    record_arrival(false);
     return;
   }
 
@@ -6068,6 +6081,7 @@ void OBCameraNode::publishConfidenceFrame(const std::shared_ptr<ob::Frame> &conf
   const int width = static_cast<int>(video_frame->getWidth());
   const int height = static_cast<int>(video_frame->getHeight());
   if (width <= 0 || height <= 0) {
+    record_arrival(false);
     return;
   }
   int image_type = CV_8UC1;
@@ -6081,6 +6095,7 @@ void OBCameraNode::publishConfidenceFrame(const std::shared_ptr<ob::Frame> &conf
     RCLCPP_ERROR_STREAM_THROTTLE(
         logger_, *node_->get_clock(), 1000,
         "Unsupported confidence frame format: " << confidence_frame->getFormat());
+    record_arrival(false);
     return;
   }
 
@@ -6091,6 +6106,7 @@ void OBCameraNode::publishConfidenceFrame(const std::shared_ptr<ob::Frame> &conf
   const auto image_size = confidence_image_.total() * confidence_image_.elemSize();
   if (!video_frame->getData() || video_frame->getDataSize() != image_size) {
     RCLCPP_ERROR_THROTTLE(logger_, *node_->get_clock(), 1000, "Unexpected confidence image size");
+    record_arrival(false);
     return;
   }
   memcpy(confidence_image_.data, video_frame->getData(), image_size);
@@ -6106,8 +6122,20 @@ void OBCameraNode::publishConfidenceFrame(const std::shared_ptr<ob::Frame> &conf
   image_msg->header.frame_id = frame_id;
   image_msg->is_bigendian = false;
   image_msg->step = width * unit_step_size;
-  confidence_image_publisher_->publish(std::move(image_msg));
+  const auto publish_system_us = timestamp_csv_logger_ ? getSystemNowUs() : 0;
+  const auto publish_steady_us = timestamp_csv_logger_ ? getSteadyNowUs() : 0;
+  try {
+    confidence_image_publisher_->publish(std::move(image_msg));
+  } catch (...) {
+    record_arrival(false);
+    throw;
+  }
   recordStreamStatus("confidence/image_raw", timestamp);
+  if (timestamp_csv_logger_) {
+    record_arrival(true);
+    timestamp_csv_logger_->recordImagePrePublish(OB_STREAM_CONFIDENCE, confidence_frame,
+                                                 publish_system_us, publish_steady_us);
+  }
 }
 
 void OBCameraNode::setupCameraInfo() {
@@ -7202,9 +7230,10 @@ void OBCameraNode::onNewFrameSetCallback(std::shared_ptr<ob::FrameSet> frame_set
   if (frame_set == nullptr) {
     return;
   }
-  if (timestamp_csv_logger_ && timestamp_csv_logger_->imageEnabled()) {
-    const auto frame_set_arrival_system_us = getSystemNowUs();
-    const auto frame_set_arrival_steady_us = getSteadyNowUs();
+  const bool log_images = timestamp_csv_logger_ && timestamp_csv_logger_->imageEnabled();
+  const auto frame_set_arrival_system_us = log_images ? getSystemNowUs() : 0;
+  const auto frame_set_arrival_steady_us = log_images ? getSteadyNowUs() : 0;
+  if (log_images) {
     auto final_color_frame = frame_set->getFrame(OB_FRAME_COLOR);
     auto final_depth_frame = frame_set->getFrame(OB_FRAME_DEPTH);
     const bool track_color = enable_stream_[COLOR] && static_cast<bool>(final_color_frame);
@@ -7239,7 +7268,8 @@ void OBCameraNode::onNewFrameSetCallback(std::shared_ptr<ob::FrameSet> frame_set
     }
     auto depth_frame = frame_set->getFrame(OB_FRAME_DEPTH);
     if (enable_sdk_confidence_) {
-      publishConfidenceFrame(frame_set->getFrame(OB_FRAME_CONFIDENCE));
+      publishConfidenceFrame(frame_set->getFrame(OB_FRAME_CONFIDENCE), frame_set_arrival_system_us,
+                             frame_set_arrival_steady_us);
     }
     auto color_frame = frame_set->getFrame(OB_FRAME_COLOR);
     auto left_ir_frame = frame_set->getFrame(OB_FRAME_IR_LEFT);

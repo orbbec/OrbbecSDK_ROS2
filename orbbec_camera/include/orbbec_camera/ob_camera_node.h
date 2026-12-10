@@ -1108,6 +1108,7 @@ class OBCameraNode {
   std::string enhanced_depth_model_path_;
   int enhanced_depth_confidence_threshold_ = -1;
   bool enable_sdk_confidence_ = false;
+  std::atomic_bool confidence_stream_configured_{false};
   rclcpp::Publisher<sensor_msgs::msg::Image>::SharedPtr confidence_image_publisher_;
   cv::Mat confidence_image_;
   OBStreamType align_target_stream_ = OB_STREAM_COLOR;

@@ -5781,6 +5781,9 @@ void OBCameraNode::setupPipelineConfig() {
                                         depth->getFps(), OB_FORMAT_Y8);
     setupConfidencePublishers();
   }
+  confidence_stream_configured_.store(
+      enable_stream_[DEPTH] &&
+      (enable_sdk_confidence_ || (enable_stream_[COLOR] && depth_registration_)));
 
   if (frame_aggregate_mode_ == "full_frame") {
     pipeline_config_->setFrameAggregateOutputMode(OB_FRAME_AGGREGATE_OUTPUT_FULL_FRAME_REQUIRE);
@@ -6043,6 +6046,13 @@ void OBCameraNode::setupConfidencePublishers() {
   confidence_image_publisher_ = node_->create_publisher<sensor_msgs::msg::Image>(
       "confidence/image_raw",
       rclcpp::QoS(rclcpp::QoSInitialization::from_rmw(image_qos_profile), image_qos_profile));
+  registerStreamStatus(
+      "confidence/image_raw",
+      [publisher = confidence_image_publisher_]() { return publisher->get_subscription_count(); },
+      [this]() {
+        return pipeline_started_.load() && confidence_stream_configured_.load() &&
+               (enable_sdk_confidence_ || enable_enhanced_depth_.load());
+      });
 }
 
 void OBCameraNode::publishConfidenceFrame(const std::shared_ptr<ob::Frame> &confidence_frame) {
@@ -6097,6 +6107,7 @@ void OBCameraNode::publishConfidenceFrame(const std::shared_ptr<ob::Frame> &conf
   image_msg->is_bigendian = false;
   image_msg->step = width * unit_step_size;
   confidence_image_publisher_->publish(std::move(image_msg));
+  recordStreamStatus("confidence/image_raw", timestamp);
 }
 
 void OBCameraNode::setupCameraInfo() {

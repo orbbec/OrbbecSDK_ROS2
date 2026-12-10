@@ -306,6 +306,8 @@ class OBCameraNode {
 
   void setupProfiles();
 
+  std::vector<PendingStreamProfile> selectP257GStreamProfiles();
+
   bool validate301SeriesStreamFrameRates(const std::map<stream_index_pair, int>& fps,
                                          std::string& message) const;
 
@@ -319,7 +321,7 @@ class OBCameraNode {
                                     std::string& message);
 
   bool applyStreamProfiles(const std::vector<PendingStreamProfile>& pending_profiles,
-                           std::string& message);
+                           std::string& message, bool restore_on_failure = true);
 
   void clearColorFrameQueues();
 
@@ -704,7 +706,7 @@ class OBCameraNode {
   int init_interleave_laser_param();
 
   // Set ROI
-  void setColorAutoExposureROI();
+  void setColorAutoExposureROI(const stream_index_pair& stream_index);
   void setDepthAutoExposureROI();
 
   void setDisparitySearchOffset();
@@ -1099,6 +1101,7 @@ class OBCameraNode {
   std::atomic_bool enable_enhanced_depth_{false};
   std::string enhanced_depth_model_path_;
   int enhanced_depth_confidence_threshold_ = -1;
+  bool enable_sdk_confidence_ = false;
   rclcpp::Publisher<sensor_msgs::msg::Image>::SharedPtr confidence_image_publisher_;
   cv::Mat confidence_image_;
   OBStreamType align_target_stream_ = OB_STREAM_COLOR;

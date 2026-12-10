@@ -101,6 +101,8 @@ const std::string DEFAULT_TOPIC_ODOM_IN = "";
 const std::string DEFAULT_D2C_MODE = "sw";  // sw = software mode, hw=hardware mode, none,
 const float ROS_DEPTH_SCALE = 0.001;
 
+const int32_t PHYSIS_257G_PID = 0x1501;
+const int32_t PHYSIS_157G_PID = 0x1502;
 const int32_t FEMTO_OW_PID = 0x0638;
 const int32_t FEMTO_BOLT_PID = 0x066b;
 const int32_t FEMTO_LIVE_PID = 0x0668;

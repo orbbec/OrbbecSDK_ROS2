@@ -1301,6 +1301,11 @@ void OBCameraNode::setupDevices() {
       throw StreamConfigurationError("P257G stereo settings require an SDK depth sensor");
     }
   }
+  if (pid_ == PHYSIS_257G_PID && depth_registration_ &&
+      (align_mode_ != "SW" || !enable_stream_[COLOR_LEFT] || !enable_stream_[DEPTH])) {
+    throw StreamConfigurationError(
+        "P257G registration requires software alignment, left color and depth");
+  }
   if (depth_registration_ && align_mode_ == "SW") {
     RCLCPP_DEBUG_STREAM(logger_, "Create align filter");
     align_filter_ = std::make_unique<ob::Align>(align_target_stream_);
@@ -5120,7 +5125,8 @@ void OBCameraNode::getParameters() {
   }
 
   for (auto stream_index : IMAGE_STREAMS) {
-    depth_aligned_frame_id_[stream_index] = optical_frame_id_[COLOR];
+    depth_aligned_frame_id_[stream_index] =
+        optical_frame_id_[pid_ == PHYSIS_257G_PID ? COLOR_LEFT : COLOR];
   }
 
   accel_gyro_frame_id_ = camera_name_ + "_accel_gyro_optical_frame";
@@ -5281,7 +5287,9 @@ void OBCameraNode::getParameters() {
   }
   if (!enable_stream_[COLOR]) {
     enable_colored_point_cloud_ = false;
-    depth_registration_ = false;
+    if (pid_ != PHYSIS_257G_PID) {
+      depth_registration_ = false;
+    }
   }
   setAndGetNodeParameter<bool>(enable_ldp_, "enable_ldp", true);
   setAndGetNodeParameter<int>(ldp_power_level_, "ldp_power_level", -1);
@@ -5362,9 +5370,10 @@ void OBCameraNode::getParameters() {
   setAndGetNodeParameter<int>(hdr_merge_gain_1_, "hdr_merge_gain_1", -1);
   setAndGetNodeParameter<int>(hdr_merge_exposure_2_, "hdr_merge_exposure_2", -1);
   setAndGetNodeParameter<int>(hdr_merge_gain_2_, "hdr_merge_gain_2", -1);
-  setAndGetNodeParameter<std::string>(align_mode_, "align_mode", "HW");
-  align_mode_ =
-      normalizeClosedSetParameterValue(logger_, "align_mode", align_mode_, {"HW", "SW"}, "HW");
+  const std::string default_align_mode = pid_ == PHYSIS_257G_PID ? "SW" : "HW";
+  setAndGetNodeParameter<std::string>(align_mode_, "align_mode", default_align_mode);
+  align_mode_ = normalizeClosedSetParameterValue(logger_, "align_mode", align_mode_, {"HW", "SW"},
+                                                 default_align_mode);
   setAndGetNodeParameter<double>(diagnostic_period_, "diagnostic_period", 0.0);
   setAndGetNodeParameter<bool>(enable_laser_, "enable_laser", true);
   std::string align_target_stream_str_;
@@ -6454,6 +6463,10 @@ void OBCameraNode::syncSoftwareAlignment() {
       align_filter_ = std::make_unique<ob::Align>(align_target_stream_);
       RCLCPP_INFO_STREAM(logger_, "set align mode to " << align_mode_);
     }
+    if (pid_ == PHYSIS_257G_PID) {
+      // Both directions project depth points into the distorted left color image.
+      align_filter_->setConfigValue("TargetDistortion", true);
+    }
     if (align_target_stream_ != OB_STREAM_COLOR) {
       releaseGlobalImageTransportPublisher(*node_, "depth/image_unaligned");
       depth_unaligned_publisher_.reset();
@@ -7252,7 +7265,58 @@ void OBCameraNode::onNewFrameSetCallback(std::shared_ptr<ob::FrameSet> frame_set
         frame_set->pushFrame(ir_frame);
       }
     }
-    if (depth_registration_ && align_filter_ && depth_frame) {
+    if (pid_ == PHYSIS_257G_PID && depth_registration_ && align_filter_) {
+      if (depth_frame && left_color_frame) {
+        if (align_target_stream_ == OB_STREAM_COLOR) {
+          publishRawDepthImage(depth_frame);
+          align_filter_->setAlignToStreamProfile(left_color_frame->getStreamProfile());
+          auto aligned = align_filter_->process(depth_frame);
+          if (!aligned) {
+            RCLCPP_ERROR_THROTTLE(logger_, *node_->get_clock(), 1000,
+                                  "Failed to align P257G depth to left color");
+            return;
+          }
+          depth_frame = aligned;
+          frame_set->pushFrame(depth_frame);
+        } else {
+          // Use only the reference color frame so right color and confidence stay native.
+          auto color_for_alignment = left_color_frame;
+          if (isColorFrameDecodeRequired(left_color_frame)) {
+            ob::FormatConvertFilter converter;
+            if (setupFormatConvertType(left_color_frame->getFormat(), converter)) {
+              color_for_alignment = converter.process(left_color_frame);
+            } else {
+              color_for_alignment.reset();
+            }
+            if (!color_for_alignment) {
+              RCLCPP_ERROR_THROTTLE(logger_, *node_->get_clock(), 1000,
+                                    "Failed to convert P257G left color for alignment");
+              return;
+            }
+          }
+          auto input = ob::FrameFactory::createFrameSet();
+          input->pushFrame(depth_frame);
+          input->pushFrame(color_for_alignment);
+          auto aligned = align_filter_->process(input);
+          left_color_frame =
+              aligned ? aligned->as<ob::FrameSet>()->getFrame(OB_FRAME_COLOR_LEFT) : nullptr;
+          if (!left_color_frame) {
+            RCLCPP_ERROR_THROTTLE(logger_, *node_->get_clock(), 1000,
+                                  "Failed to align P257G left color to depth");
+            return;
+          }
+          // Keep the depth camera's distortion model as well as its coefficients.
+          left_color_frame->getStreamProfile()->as<ob::VideoStreamProfile>()->setDistortion(
+              depth_frame->getStreamProfile()->as<ob::VideoStreamProfile>()->getDistortion());
+          frame_set->pushFrame(left_color_frame);
+        }
+      } else if (align_target_stream_ == OB_STREAM_DEPTH) {
+        left_color_frame.reset();
+      } else if (depth_frame) {
+        publishRawDepthImage(depth_frame);
+        return;
+      }
+    } else if (depth_registration_ && align_filter_ && depth_frame) {
       if (align_target_stream_ == OB_STREAM_COLOR) {
         publishRawDepthImage(depth_frame);
       }
@@ -7317,6 +7381,9 @@ void OBCameraNode::onNewFrameSetCallback(std::shared_ptr<ob::FrameSet> frame_set
       if (!enable_stream_[stream_index]) {
         continue;
       }
+      if (pid_ == PHYSIS_257G_PID && stream_index == COLOR_LEFT && !left_color_frame) {
+        continue;
+      }
       auto frame_type = STREAM_TYPE_TO_FRAME_TYPE.at(stream_index.first);
       auto updated_frame = frame_set->getFrame(frame_type);
       if (!updated_frame || !updated_frame->is<ob::VideoFrame>()) {
@@ -7326,7 +7393,10 @@ void OBCameraNode::onNewFrameSetCallback(std::shared_ptr<ob::FrameSet> frame_set
 
       // For D2C, avoid logging an early unaligned depth frame before align target is available.
       if (stream_index == DEPTH && depth_registration_) {
-        auto align_target_frame_type = STREAM_TYPE_TO_FRAME_TYPE.at(align_target_stream_);
+        auto target = pid_ == PHYSIS_257G_PID && align_target_stream_ == OB_STREAM_COLOR
+                          ? OB_STREAM_COLOR_LEFT
+                          : align_target_stream_;
+        auto align_target_frame_type = STREAM_TYPE_TO_FRAME_TYPE.at(target);
         auto align_target_frame = frame_set->getFrame(align_target_frame_type);
         if (!align_target_frame || !align_target_frame->is<ob::VideoFrame>()) {
           continue;
@@ -7847,6 +7917,9 @@ void OBCameraNode::onNewFrameCallback(const std::shared_ptr<ob::Frame> &frame,
   std::string frame_id = optical_frame_id_[stream_index];
   if (depth_registration_ && align_target_stream_ == OB_STREAM_COLOR && stream_index == DEPTH) {
     frame_id = depth_aligned_frame_id_[stream_index];
+  } else if (pid_ == PHYSIS_257G_PID && depth_registration_ &&
+             align_target_stream_ == OB_STREAM_DEPTH && stream_index == COLOR_LEFT) {
+    frame_id = optical_frame_id_[DEPTH];
   }
   sensor_msgs::msg::CameraInfo camera_info{};
   if (color_info_manager_ && color_info_manager_->isCalibrated() && stream_index == COLOR) {

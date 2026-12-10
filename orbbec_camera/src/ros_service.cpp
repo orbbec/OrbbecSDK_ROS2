@@ -854,7 +854,13 @@ void OBCameraNode::setImageRegistrationModeCallback(
     response->message = "P257G raw disparity does not support image registration";
     return;
   }
-  if (mode != "OFF" && (!enable_stream_[COLOR] || !enable_stream_[DEPTH])) {
+  const auto reference_color = pid_ == PHYSIS_257G_PID ? COLOR_LEFT : COLOR;
+  if (pid_ == PHYSIS_257G_PID && mode == "HW_D2C") {
+    response->success = false;
+    response->message = "P257G registration requires software alignment";
+    return;
+  }
+  if (mode != "OFF" && (!enable_stream_[reference_color] || !enable_stream_[DEPTH])) {
     response->success = false;
     response->message =
         "Image registration mode " + mode + " requires both color and depth streams to be enabled";
@@ -2301,6 +2307,11 @@ void OBCameraNode::toggleSensorCallback(const std::shared_ptr<SetBool::Request>&
 bool OBCameraNode::toggleSensor(const stream_index_pair& stream_index, bool enabled,
                                 std::string& msg) {
   std::lock_guard<decltype(device_lock_)> lock(device_lock_);
+  if (pid_ == PHYSIS_257G_PID && depth_registration_ && !enabled &&
+      (stream_index == DEPTH || stream_index == COLOR_LEFT)) {
+    msg = "Turn off P257G registration before disabling left color or depth";
+    return false;
+  }
   try {
     const bool interleave_frame_enable = interleave_frame_enable_;
     stopStreams();

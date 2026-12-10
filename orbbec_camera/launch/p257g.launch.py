@@ -52,6 +52,7 @@ def load_parameters(args, values):
         'timestamp_clock_type', 'frame_aggregate_mode',
         'accel_rate', 'accel_range', 'gyro_rate', 'gyro_range',
         'stereo_model_type', 'stereo_rectify_mode', 'disparity_to_depth_mode',
+        'align_mode', 'align_target_stream',
     }
     float_params = {'tf_publish_rate', 'diagnostic_period', 'time_sync_period',
                     'linear_accel_cov', 'angular_vel_cov'}
@@ -120,7 +121,8 @@ def generate_launch_description():
         DeclareLaunchArgument('left_color_width', default_value='0'),
         DeclareLaunchArgument('left_color_height', default_value='0'),
         DeclareLaunchArgument('left_color_fps', default_value='0'),
-        DeclareLaunchArgument('left_color_format', default_value='YUYV'),
+        DeclareLaunchArgument('left_color_format', default_value='',
+                              description='Empty uses RGB for alignment and YUYV otherwise.'),
         DeclareLaunchArgument('enable_left_color', default_value='true'),
         DeclareLaunchArgument('left_color_qos', default_value='default'),
         DeclareLaunchArgument('left_color_qos_history', default_value='default'),
@@ -131,7 +133,8 @@ def generate_launch_description():
         DeclareLaunchArgument('right_color_width', default_value='0'),
         DeclareLaunchArgument('right_color_height', default_value='0'),
         DeclareLaunchArgument('right_color_fps', default_value='0'),
-        DeclareLaunchArgument('right_color_format', default_value='YUYV'),
+        DeclareLaunchArgument('right_color_format', default_value='',
+                              description='Empty follows the left format when depth is enabled.'),
         DeclareLaunchArgument('enable_right_color', default_value='true'),
         DeclareLaunchArgument('right_color_qos', default_value='default'),
         DeclareLaunchArgument('right_color_qos_history', default_value='default'),
@@ -153,6 +156,11 @@ def generate_launch_description():
         DeclareLaunchArgument('.depth.image_raw.format', default_value='png'),
         DeclareLaunchArgument('.depth.image_raw.compressed.format', default_value='png'),
         DeclareLaunchArgument('enable_confidence', default_value='true'),
+        DeclareLaunchArgument('depth_registration', default_value='false'),
+        DeclareLaunchArgument('align_mode', default_value='SW'),
+        DeclareLaunchArgument('align_target_stream', default_value='COLOR',
+                              description='COLOR aligns depth to left color. '
+                                          'DEPTH aligns left color to depth.'),
         # Apply stereo settings before starting the depth stream.
         DeclareLaunchArgument('stereo_model_type', default_value='',
                               description='small, medium or large. Empty keeps the SDK setting.'),
@@ -182,6 +190,15 @@ def generate_launch_description():
 
     def create_node_action(context):
         values = load_launch_values(context, args)
+        default_color_format = 'RGB' if convert_value(values['depth_registration']) else 'YUYV'
+        left_format = values['left_color_format']
+        right_format = values['right_color_format']
+        if convert_value(values['enable_depth']) and convert_value(values['enable_left_color']) \
+                and convert_value(values['enable_right_color']):
+            left_format = left_format or right_format
+            right_format = right_format or left_format
+        values['left_color_format'] = left_format or default_color_format
+        values['right_color_format'] = right_format or default_color_format
         parameters = load_parameters(args, values)
         # COLOR aliases the left sensor. Publish the two named stereo streams.
         parameters['enable_color'] = False

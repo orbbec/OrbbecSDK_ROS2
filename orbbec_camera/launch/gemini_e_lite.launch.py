@@ -1,8 +1,7 @@
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument
+from launch.actions import DeclareLaunchArgument, GroupAction, OpaqueFunction
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import PushRosNamespace
-from launch.actions import GroupAction
 from launch_ros.actions import ComposableNodeContainer
 from launch_ros.descriptions import ComposableNode
 from launch_ros.actions import Node
@@ -55,10 +54,7 @@ def generate_launch_description():
         DeclareLaunchArgument('log_file_name', default_value=''),
         DeclareLaunchArgument('enable_publish_extrinsic', default_value='false'),
         DeclareLaunchArgument('depth_colorizer_mode', default_value='none'),
-        DeclareLaunchArgument('enable_soft_filter', default_value='true'),
         DeclareLaunchArgument('enable_ldp', default_value='true'),
-        DeclareLaunchArgument('soft_filter_max_diff', default_value='-1'),
-        DeclareLaunchArgument('soft_filter_speckle_size', default_value='-1'),
         DeclareLaunchArgument('enable_mgc_noise_removal_filter', default_value='false'),
         DeclareLaunchArgument('enable_lut_noise_removal_filter', default_value='false'),
         DeclareLaunchArgument('ordered_pc', default_value='false'),
@@ -83,52 +79,52 @@ def generate_launch_description():
         DeclareLaunchArgument('ir.image_raw.enable_pub_plugins', default_value='["image_transport/compressed", "image_transport/raw", "image_transport/theora"]'),
     ]
 
-    # Node configuration
+    # Leave noise removal settings at their current values unless supplied.
+    optional_args = [
+        DeclareLaunchArgument('enable_noise_removal_filter', default_value='', choices=['', 'true', 'false']),
+        DeclareLaunchArgument('noise_removal_filter_min_diff', default_value='',
+                              description='Set with enable_noise_removal_filter:=true.'),
+        DeclareLaunchArgument('noise_removal_filter_max_size', default_value='',
+                              description='Set with enable_noise_removal_filter:=true.'),
+    ]
+    return LaunchDescription(
+        args + optional_args + [OpaqueFunction(function=create_node_action, args=[args, optional_args])]
+    )
+
+
+def create_node_action(context, args, optional_args):
     parameters = [{arg.name: LaunchConfiguration(arg.name)} for arg in args]
-    # get  ROS_DISTRO
+    for arg in optional_args:
+        value = LaunchConfiguration(arg.name)
+        if value.perform(context):
+            parameters.append({arg.name: value})
+
     ros_distro = os.environ["ROS_DISTRO"]
     if ros_distro == "foxy":
-        return LaunchDescription(
-            args
-            + [
-                Node(
-                    package="orbbec_camera",
-                    executable="orbbec_camera_node",
-                    name="ob_camera_node",
-                    namespace=LaunchConfiguration("camera_name"),
-                    parameters=parameters,
-                    output="log",
-                )
-            ]
-        )
-    # Define the ComposableNode
-    else:
-        # Define the ComposableNode
-        compose_node = ComposableNode(
-            package="orbbec_camera",
-            plugin="orbbec_camera::OBCameraNodeDriver",
-            name=LaunchConfiguration("camera_name"),
-            namespace="",
-            parameters=parameters,
-        )
-        # Define the ComposableNodeContainer
-        container = ComposableNodeContainer(
-            name="camera_container",
-            namespace="",
-            package="rclcpp_components",
-            executable="component_container",
-            composable_node_descriptions=[
-                compose_node,
-            ],
-            output="log",
-        )
-        # Launch description
-        ld = LaunchDescription(
-            args
-            + [
-                GroupAction(
-                    [PushRosNamespace(LaunchConfiguration("camera_name")), container]
-                )
-            ]
-        )
-        return ld
+        return [
+            Node(
+                package="orbbec_camera",
+                executable="orbbec_camera_node",
+                name="ob_camera_node",
+                namespace=LaunchConfiguration("camera_name"),
+                parameters=parameters,
+                output="log",
+            )
+        ]
+
+    compose_node = ComposableNode(
+        package="orbbec_camera",
+        plugin="orbbec_camera::OBCameraNodeDriver",
+        name=LaunchConfiguration("camera_name"),
+        namespace="",
+        parameters=parameters,
+    )
+    container = ComposableNodeContainer(
+        name="camera_container",
+        namespace="",
+        package="rclcpp_components",
+        executable="component_container",
+        composable_node_descriptions=[compose_node],
+        output="log",
+    )
+    return [GroupAction([PushRosNamespace(LaunchConfiguration("camera_name")), container])]

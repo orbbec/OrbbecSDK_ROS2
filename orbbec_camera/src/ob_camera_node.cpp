@@ -6926,9 +6926,10 @@ void OBCameraNode::publishColoredPointCloud(const std::shared_ptr<ob::FrameSet> 
     point_cloud_msg->row_step = point_cloud_msg->width * point_cloud_msg->point_step;
   }
   auto frame_timestamp = getFrameTimestampUs(depth_frame);
-  std::string frame_id =
-      optical_frame_id_[physis ? (align_target_stream_ == OB_STREAM_DEPTH ? DEPTH : COLOR_LEFT)
-                               : COLOR];
+  const auto color_stream = physis ? COLOR_LEFT : COLOR;
+  std::string frame_id = depth_registration_ && align_target_stream_ == OB_STREAM_DEPTH
+                             ? optical_frame_id_[DEPTH]
+                             : optical_frame_id_[color_stream];
   if (!cloud_frame_id_.empty()) {
     frame_id = cloud_frame_id_;
   }

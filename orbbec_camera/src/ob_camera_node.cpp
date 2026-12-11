@@ -105,6 +105,11 @@ bool isEnhancedDepthColorFormatSupported(OBFormat format) {
   return format == OB_FORMAT_RGB || enhancedDepthColorFormatMap().count(format) > 0;
 }
 
+bool isP257GColorStream(uint32_t pid, const stream_index_pair &stream) {
+  return pid == PHYSIS_257G_PID &&
+         (stream == COLOR || stream == COLOR_LEFT || stream == COLOR_RIGHT);
+}
+
 bool isPhysisRawColor(uint32_t pid, OBFrameType type, OBFormat format) {
   if (pid == PHYSIS_257G_PID && (type == OB_FRAME_COLOR_LEFT || type == OB_FRAME_COLOR_RIGHT)) {
     return format == OB_FORMAT_RW10 || format == OB_FORMAT_Y10 || format == OB_FORMAT_RW16;
@@ -6185,6 +6190,9 @@ std::vector<std::string> OBCameraNode::compressedStreamStatusTopics(
     return {};
   }
   const std::string topic = imageStreamName(stream_index) + "/image_raw";
+  if (isP257GColorStream(pid_, stream_index)) {
+    return {topic + "/compressed", topic + "/theora"};
+  }
   return {topic + "/compressed", topic + "/compressedDepth", topic + "/theora"};
 }
 
@@ -6263,9 +6271,13 @@ void OBCameraNode::setupImagePublisher(const stream_index_pair &stream_index) {
     image_publishers_[stream_index] =
         std::make_shared<image_rcl_publisher>(*node_, topic, image_qos_profile);
   } else {
-    const std::vector<std::string> excluded_plugins =
-        is_mjpg_color_stream ? std::vector<std::string>{"image_transport/compressed"}
-                             : std::vector<std::string>{};
+    std::vector<std::string> excluded_plugins;
+    if (is_mjpg_color_stream) {
+      excluded_plugins.emplace_back("image_transport/compressed");
+    }
+    if (isP257GColorStream(pid_, stream_index)) {
+      excluded_plugins.emplace_back("image_transport/compressedDepth");
+    }
     image_publishers_[stream_index] =
         getGlobalImageTransportPublisher(*node_, topic, image_qos_profile, excluded_plugins);
   }

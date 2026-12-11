@@ -119,8 +119,10 @@ def generate_launch_description():
         DeclareLaunchArgument('color_qos_history', default_value='default'),
         DeclareLaunchArgument('color_qos_depth', default_value='-1'),
         DeclareLaunchArgument('color_camera_info_qos', default_value='default'),
-        # Empty preserves image_transport defaults; otherwise a JSON list
-        DeclareLaunchArgument('color.image_raw.enable_pub_plugins', default_value=''),
+        DeclareLaunchArgument(
+            'color.image_raw.enable_pub_plugins',
+            default_value='["image_transport/compressed", "image_transport/raw", '
+                          '"image_transport/theora"]'),
     ]
 
     def create_node_action(context):

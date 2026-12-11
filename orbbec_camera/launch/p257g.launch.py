@@ -129,8 +129,10 @@ def generate_launch_description():
         DeclareLaunchArgument('left_color_qos_history', default_value='default'),
         DeclareLaunchArgument('left_color_qos_depth', default_value='-1'),
         DeclareLaunchArgument('left_color_camera_info_qos', default_value='default'),
-        # Empty preserves image_transport defaults; otherwise a JSON list
-        DeclareLaunchArgument('left_color.image_raw.enable_pub_plugins', default_value=''),
+        DeclareLaunchArgument(
+            'left_color.image_raw.enable_pub_plugins',
+            default_value='["image_transport/compressed", "image_transport/raw", '
+                          '"image_transport/theora"]'),
         DeclareLaunchArgument('right_color_width', default_value='0'),
         DeclareLaunchArgument('right_color_height', default_value='0'),
         DeclareLaunchArgument('right_color_fps', default_value='0'),
@@ -141,8 +143,10 @@ def generate_launch_description():
         DeclareLaunchArgument('right_color_qos_history', default_value='default'),
         DeclareLaunchArgument('right_color_qos_depth', default_value='-1'),
         DeclareLaunchArgument('right_color_camera_info_qos', default_value='default'),
-        # Empty preserves image_transport defaults; otherwise a JSON list
-        DeclareLaunchArgument('right_color.image_raw.enable_pub_plugins', default_value=''),
+        DeclareLaunchArgument(
+            'right_color.image_raw.enable_pub_plugins',
+            default_value='["image_transport/compressed", "image_transport/raw", '
+                          '"image_transport/theora"]'),
         DeclareLaunchArgument('depth_width', default_value='0'),
         DeclareLaunchArgument('depth_height', default_value='0'),
         DeclareLaunchArgument('depth_fps', default_value='0'),
@@ -152,8 +156,10 @@ def generate_launch_description():
         DeclareLaunchArgument('depth_qos_history', default_value='default'),
         DeclareLaunchArgument('depth_qos_depth', default_value='-1'),
         DeclareLaunchArgument('depth_camera_info_qos', default_value='default'),
-        # Empty preserves image_transport defaults; otherwise a JSON list
-        DeclareLaunchArgument('depth.image_raw.enable_pub_plugins', default_value=''),
+        DeclareLaunchArgument(
+            'depth.image_raw.enable_pub_plugins',
+            default_value='["image_transport/compressed", "image_transport/compressedDepth", '
+                          '"image_transport/raw"]'),
         DeclareLaunchArgument('.depth.image_raw.format', default_value='png'),
         DeclareLaunchArgument('.depth.image_raw.compressed.format', default_value='png'),
         DeclareLaunchArgument('enable_confidence', default_value='true'),

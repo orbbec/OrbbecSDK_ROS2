@@ -386,11 +386,21 @@ void OBCameraNode::setupCameraCtrlServices() {
                                  std::shared_ptr<std_srvs::srv::Empty::Response> response) {
         savePointCloudCallback(request, response);
       });
-  export_config_json_srv_ = node_->create_service<SetString>(
-      "export_config_json", [this](const std::shared_ptr<SetString::Request> request,
-                                   std::shared_ptr<SetString::Response> response) {
-        exportConfigJsonCallback(request, response);
-      });
+  try {
+    auto preset_list = device_->getAvailablePresetList();
+    if (preset_list && preset_list->getCount() > 0) {
+      export_config_json_srv_ = node_->create_service<SetString>(
+          "export_config_json", [this](const std::shared_ptr<SetString::Request> request,
+                                       std::shared_ptr<SetString::Response> response) {
+            exportConfigJsonCallback(request, response);
+          });
+    }
+  } catch (const ob::Error& e) {
+    RCLCPP_DEBUG_STREAM(
+        logger_, "Skip config JSON export service: " << orbbec_camera::formatObErrorWithStatus(e));
+  } catch (const std::exception& e) {
+    RCLCPP_DEBUG_STREAM(logger_, "Skip config JSON export service: " << e.what());
+  }
   if (isPropertyWritable(device_, OB_PROP_IR_CHANNEL_DATA_SOURCE_INT)) {
     switch_ir_camera_srv_ = node_->create_service<SetString>(
         "switch_ir", [this](const std::shared_ptr<SetString::Request> request,
@@ -459,16 +469,20 @@ void OBCameraNode::setupCameraCtrlServices() {
           getUserCalibParamsCallback(request, response);
         });
   }
-  set_ae_reference_stream_srv_ = node_->create_service<SetString>(
-      "set_ae_reference_stream", [this](const std::shared_ptr<SetString::Request> request,
-                                        std::shared_ptr<SetString::Response> response) {
-        setAEReferenceStreamCallback(request, response);
-      });
-  set_ae_strategy_srv_ = node_->create_service<SetString>(
-      "set_ae_strategy", [this](const std::shared_ptr<SetString::Request> request,
-                                std::shared_ptr<SetString::Response> response) {
-        setAEStrategyCallback(request, response);
-      });
+  if (isPropertyWritable(device_, OB_PROP_DEVICE_AE_REFERENCE_INT)) {
+    set_ae_reference_stream_srv_ = node_->create_service<SetString>(
+        "set_ae_reference_stream", [this](const std::shared_ptr<SetString::Request> request,
+                                          std::shared_ptr<SetString::Response> response) {
+          setAEReferenceStreamCallback(request, response);
+        });
+  }
+  if (isPropertyWritable(device_, OB_PROP_DEVICE_AE_STRATEGY_INT)) {
+    set_ae_strategy_srv_ = node_->create_service<SetString>(
+        "set_ae_strategy", [this](const std::shared_ptr<SetString::Request> request,
+                                  std::shared_ptr<SetString::Response> response) {
+          setAEStrategyCallback(request, response);
+        });
+  }
   set_streams_enable_srv_ = node_->create_service<SetBool>(
       "set_streams_enable", [this](const std::shared_ptr<SetBool::Request> request,
                                    std::shared_ptr<SetBool::Response> response) {

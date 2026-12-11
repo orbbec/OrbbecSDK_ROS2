@@ -41,6 +41,7 @@
 #include <iomanip>  // For std::put_time
 #include <malloc.h>
 #include <sstream>
+#include <vector>
 
 std::string g_camera_name = "orbbec_camera";  // Assuming this is declared elsewhere
 std::string g_time_domain = "global";         // Assuming this is declared elsewhere
@@ -952,36 +953,60 @@ std::shared_ptr<ob::Device> OBCameraNodeDriver::selectDevice(
 
 std::shared_ptr<ob::Device> OBCameraNodeDriver::selectDeviceBySerialNumber(
     const std::shared_ptr<ob::DeviceList> &list, const std::string &serial_number) {
-  std::string lower_sn;
-  std::transform(serial_number.begin(), serial_number.end(), std::back_inserter(lower_sn),
-                 [](auto ch) { return isalpha(ch) ? tolower(ch) : static_cast<int>(ch); });
-  for (size_t i = 0; i < list->getCount(); i++) {
-    RCLCPP_DEBUG_STREAM_THROTTLE(logger_, *get_clock(), 5000,
-                                 "Selecting device by serial number: " << serial_number);
+  RCLCPP_DEBUG_STREAM_THROTTLE(logger_, *get_clock(), 5000,
+                               "Selecting device by serial number: " << serial_number);
+  std::vector<uint32_t> openni_without_serial;
+  const auto count = list->getCount();
+  for (uint32_t i = 0; i < count; ++i) {
     std::lock_guard<decltype(device_lock_)> lock(device_lock_);
+    bool is_openni = false;
+    bool matched = false;
     try {
-      auto pid = list->getPid(i);
-      if (isOpenNIDevice(pid)) {
-        // openNI device
-        auto device = list->getDevice(i);
-        auto device_info = device->getDeviceInfo();
-        if (device_info->getSerialNumber() == serial_number) {
-          RCLCPP_INFO_STREAM_THROTTLE(
-              logger_, *get_clock(), 5000,
-              "Matched device serial number: " << device_info->getSerialNumber());
-          return device;
-        }
-      } else {
-        std::string sn = list->getSerialNumber(i);
+      is_openni = isOpenNIDevice(list->getPid(i));
+      const char *sn = list->getSerialNumber(i);
+      if (sn && *sn) {
         RCLCPP_DEBUG_STREAM_THROTTLE(logger_, *get_clock(), 5000,
                                      "Checking device serial number: " << sn);
-        if (sn == serial_number) {
-          RCLCPP_INFO_STREAM_THROTTLE(logger_, *get_clock(), 5000,
-                                      "Matched device serial number: " << sn);
-          return list->getDevice(i, device_access_mode_);
+        if (serial_number != sn) {
+          continue;
         }
+        matched = true;
+        RCLCPP_INFO_STREAM_THROTTLE(logger_, *get_clock(), 5000,
+                                    "Matched device serial number: " << sn);
+        return list->getDevice(i, is_openni ? OB_DEVICE_DEFAULT_ACCESS : device_access_mode_);
       }
-    } catch (ob::Error &e) {
+    } catch (const ob::Error &e) {
+      RCLCPP_ERROR_STREAM_THROTTLE(
+          logger_, *get_clock(), 5000,
+          "Failed to get device info " << orbbec_camera::formatObErrorWithStatus(e));
+    } catch (const std::exception &e) {
+      RCLCPP_ERROR_STREAM_THROTTLE(logger_, *get_clock(), 5000,
+                                   "Failed to get device info " << e.what());
+    } catch (...) {
+      RCLCPP_ERROR_STREAM_THROTTLE(logger_, *get_clock(), 5000, "Failed to get device info");
+    }
+    if (matched) {
+      return nullptr;
+    }
+    if (is_openni) {
+      openni_without_serial.push_back(i);
+    }
+  }
+
+  // Fall back to opening only OpenNI devices whose serial could not be read from the list.
+  for (const auto index : openni_without_serial) {
+    std::lock_guard<decltype(device_lock_)> lock(device_lock_);
+    try {
+      RCLCPP_DEBUG_STREAM(logger_, "Reading serial number from OpenNI device at index " << index);
+      auto device = list->getDevice(index);
+      auto device_info = device->getDeviceInfo();
+      const char *sn = device_info->getSerialNumber();
+      if (sn && serial_number == sn) {
+        RCLCPP_INFO_STREAM_THROTTLE(logger_, *get_clock(), 5000,
+                                    "Matched device serial number: " << sn);
+        return device;
+      }
+    } catch (const ob::Error &e) {
       RCLCPP_ERROR_STREAM_THROTTLE(
           logger_, *get_clock(), 5000,
           "Failed to get device info " << orbbec_camera::formatObErrorWithStatus(e));

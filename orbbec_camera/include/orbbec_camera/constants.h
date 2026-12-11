@@ -122,7 +122,6 @@ const int GEMINI2RL_PID = 0x06d1;
 
 const int GEMINI2R_PID2 = 0x0800;
 const int GEMINI2RL_PID2 = 0x0804;
-const std::string ORB_DEFAULT_LOCK_NAME = "orbbec_device_lock";
 const int32_t GEMINI_335_PID = 0x0800;    // Gemini 335 / 335e
 const int32_t GEMINI_330_PID = 0x0801;    // Gemini 330
 const int32_t GEMINI_336_PID = 0x0803;    // Gemini 336 / 336e

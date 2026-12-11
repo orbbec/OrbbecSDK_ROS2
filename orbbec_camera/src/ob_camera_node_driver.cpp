@@ -16,9 +16,6 @@
 
 #include "orbbec_camera/ob_camera_node_driver.h"
 #include "orbbec_camera/utils.h"
-#include <fcntl.h>
-#include <semaphore.h>
-#include <sys/shm.h>
 #include <ament_index_cpp/get_package_prefix.hpp>
 #if __has_include(<ament_index_cpp/get_package_share_path.hpp>)
 #include <ament_index_cpp/get_package_share_path.hpp>
@@ -36,7 +33,6 @@
 #endif
 #include <rcutils/logging.h>
 #include <csignal>
-#include <sys/mman.h>
 #include <unistd.h>
 #include <filesystem>
 #include <atomic>
@@ -268,11 +264,6 @@ OBCameraNodeDriver::~OBCameraNodeDriver() {
     }
   }
 
-  if (orb_device_lock_shm_fd_ != -1) {
-    close(orb_device_lock_shm_fd_);
-    orb_device_lock_shm_fd_ = -1;
-  }
-  shm_unlink(ORB_DEFAULT_LOCK_NAME.c_str());
   clearGlobalImageTransportPublishers(*this);
 }
 
@@ -360,33 +351,12 @@ void OBCameraNodeDriver::init() {
   double time_sync_period = declare_parameter<double>("time_sync_period", 60.0);
   time_sync_period_ = std::chrono::milliseconds((int)(time_sync_period * 1000));
   g_time_domain = declare_parameter<std::string>("time_domain", g_time_domain);
-  orb_device_lock_shm_fd_ = shm_open(ORB_DEFAULT_LOCK_NAME.c_str(), O_CREAT | O_RDWR, 0666);
-  if (orb_device_lock_shm_fd_ < 0) {
-    RCLCPP_ERROR_STREAM(logger_, "Failed to open shared memory " << ORB_DEFAULT_LOCK_NAME);
-    return;
-  }
-  int ret = ftruncate(orb_device_lock_shm_fd_, sizeof(pthread_mutex_t));
-  if (ret < 0) {
-    RCLCPP_ERROR_STREAM(logger_, "Failed to truncate shared memory " << ORB_DEFAULT_LOCK_NAME);
-    return;
-  }
-  orb_device_lock_shm_addr_ =
-      static_cast<uint8_t *>(mmap(NULL, sizeof(pthread_mutex_t), PROT_READ | PROT_WRITE, MAP_SHARED,
-                                  orb_device_lock_shm_fd_, 0));
-  if (orb_device_lock_shm_addr_ == MAP_FAILED) {
-    RCLCPP_ERROR_STREAM(logger_, "Failed to map shared memory " << ORB_DEFAULT_LOCK_NAME);
-    return;
-  }
   reboot_device_srv_ = this->create_service<std_srvs::srv::Empty>(
       "reboot_device", std::bind(&OBCameraNodeDriver::rebootDeviceCallback, this,
                                  std::placeholders::_1, std::placeholders::_2));
   set_bag_recording_srv_ = this->create_service<orbbec_camera_msgs::srv::SetBagRecording>(
       "set_bag_recording", std::bind(&OBCameraNodeDriver::setBagRecordingCallback, this,
                                      std::placeholders::_1, std::placeholders::_2));
-  pthread_mutexattr_init(&orb_device_lock_attr_);
-  pthread_mutexattr_setpshared(&orb_device_lock_attr_, PTHREAD_PROCESS_SHARED);
-  orb_device_lock_ = (pthread_mutex_t *)orb_device_lock_shm_addr_;
-  pthread_mutex_init(orb_device_lock_, &orb_device_lock_attr_);
   is_alive_.store(true);
   // Initialize the reset device completion time to allow immediate device connection on startup
   last_reset_device_completion_time_ = std::chrono::steady_clock::now() - std::chrono::seconds(10);
@@ -906,19 +876,6 @@ void OBCameraNodeDriver::rebootDeviceCallback(
   malloc_trim(0);
   RCLCPP_INFO(logger_, "Reboot device service called");
 
-  struct timespec timeout;
-  clock_gettime(CLOCK_REALTIME, &timeout);
-  timeout.tv_sec += 15;
-
-  int lock_result = pthread_mutex_timedlock(orb_device_lock_, &timeout);
-  if (lock_result != 0) {
-    RCLCPP_WARN(logger_, "Failed to acquire process lock for reboot: %s", strerror(lock_result));
-    return;
-  }
-
-  std::shared_ptr<int> process_lock_guard(
-      nullptr, [this](int *) { pthread_mutex_unlock(orb_device_lock_); });
-
   try {
     std::unique_lock<decltype(reset_device_mutex_)> reset_lock(reset_device_mutex_);
     reset_device_flag_ = true;
@@ -948,7 +905,6 @@ void OBCameraNodeDriver::rebootDeviceCallback(
   } catch (...) {
     RCLCPP_ERROR_STREAM(logger_, "Failed to reboot device: unknown error");
   }
-  process_lock_guard.reset();
   if (reset_device_flag_) {
     reset_device_cond_.notify_all();
   }
@@ -1494,32 +1450,7 @@ void OBCameraNodeDriver::startDevice(const std::shared_ptr<ob::DeviceList> &list
     device_.reset();
   }
   std::this_thread::sleep_for(std::chrono::milliseconds(connection_delay_));
-  int try_lock_count = 0;
-  int max_try_lock_count = 5;
 
-  while (try_lock_count < max_try_lock_count) {
-    int try_lock_result = pthread_mutex_trylock(orb_device_lock_);
-
-    if (try_lock_result == 0) {
-      // success get lock,break
-      break;
-    } else if (try_lock_result == EBUSY) {
-      RCLCPP_WARN_STREAM(logger_, "Device lock is held by another process, waiting 100ms");
-      std::this_thread::sleep_for(std::chrono::milliseconds(100));
-    } else {
-      RCLCPP_ERROR_STREAM(logger_, "Failed to lock orb_device_lock_");
-      return;  // Not EBUSY, return
-    }
-
-    try_lock_count++;
-  }
-  if (try_lock_count >= max_try_lock_count) {
-    RCLCPP_ERROR_STREAM(logger_, "Failed to lock orb_device_lock_");
-    return;
-  }
-
-  std::shared_ptr<int> lock_holder(nullptr,
-                                   [this](int *) { pthread_mutex_unlock(orb_device_lock_); });
   bool start_device_failed = false;
   try {
     auto start_time = std::chrono::high_resolution_clock::now();

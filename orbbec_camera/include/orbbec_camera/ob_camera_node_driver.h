@@ -66,6 +66,9 @@ class OBCameraNodeDriver : public rclcpp::Node {
 
   void connectNetDevice(const std::string& net_device_ip, int net_device_port);
 
+  bool tryBeginDeviceConnection();
+  void finishDeviceConnection();
+
   void onDeviceConnected(const std::shared_ptr<ob::DeviceList>& device_list);
 
   void onDeviceDisconnected(const std::shared_ptr<ob::DeviceList>& device_list);

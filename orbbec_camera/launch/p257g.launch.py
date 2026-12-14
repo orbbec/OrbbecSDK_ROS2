@@ -49,6 +49,7 @@ def load_parameters(args, values):
     string_params = {
         'camera_name', 'serial_number', 'usb_port', 'uvc_backend', 'time_domain',
         'log_level', 'log_file_name', 'frame_timestamp_csv_file',
+        'bag_filename', 'bag_record_filename',
         'timestamp_clock_type', 'frame_aggregate_mode',
         'accel_rate', 'accel_range', 'gyro_rate', 'gyro_range',
         'stereo_model_type', 'stereo_rectify_mode', 'disparity_to_depth_mode',
@@ -93,6 +94,12 @@ def generate_launch_description():
         DeclareLaunchArgument('serial_number', default_value=''),
         DeclareLaunchArgument('usb_port', default_value=''),
         DeclareLaunchArgument('device_num', default_value='1'),
+        # Bag recording: record the live stream to an Orbbec .bag file.
+        DeclareLaunchArgument('bag_record_filename', default_value=''),
+        DeclareLaunchArgument('bag_record_compression', default_value='true'),
+        # Bag playback: load an Orbbec .bag file as a virtual device.
+        DeclareLaunchArgument('bag_filename', default_value=''),
+        DeclareLaunchArgument('bag_loop', default_value='false'),
         # Common ROS driver options; preserve the current driver defaults.
         DeclareLaunchArgument('log_level', default_value='info'),
         DeclareLaunchArgument('log_file_name', default_value=''),
@@ -108,6 +115,7 @@ def generate_launch_description():
         DeclareLaunchArgument('show_fps_enable', default_value='false'),
         DeclareLaunchArgument('enable_sync_host_time', default_value='true'),
         DeclareLaunchArgument('enable_heartbeat', default_value='false'),
+        DeclareLaunchArgument('enable_firmware_log', default_value='false'),
         DeclareLaunchArgument('time_sync_period', default_value='60.0'),
         DeclareLaunchArgument('timestamp_clock_type', default_value=''),
         DeclareLaunchArgument('frame_aggregate_mode', default_value='ANY'),

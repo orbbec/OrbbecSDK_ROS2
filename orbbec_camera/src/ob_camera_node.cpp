@@ -3127,20 +3127,19 @@ void OBCameraNode::setupColorPostProcessFilter() {
   if (!enable_stream_[COLOR] && !enable_stream_[COLOR_LEFT] && !enable_stream_[COLOR_RIGHT]) {
     return;
   }
-  try {
-    auto color_sensor = device_->getSensor(OB_SENSOR_COLOR);
-    if (color_sensor) {
-      color_filter_list_ = color_sensor->createRecommendedFilters();
+  for (const auto &stream : {COLOR, COLOR_LEFT, COLOR_RIGHT}) {
+    if (!enable_stream_[stream]) {
+      continue;
     }
-  } catch (const std::exception &e) {
-    RCLCPP_DEBUG_STREAM(logger_, "Main color sensor not found, trying left/right color sensors");
-    auto left_color_sensor = device_->getSensor(OB_SENSOR_COLOR_LEFT);
-    if (left_color_sensor) {
-      left_color_filter_list_ = left_color_sensor->createRecommendedFilters();
-    }
-    auto right_color_sensor = device_->getSensor(OB_SENSOR_COLOR_RIGHT);
-    if (right_color_sensor) {
-      right_color_filter_list_ = right_color_sensor->createRecommendedFilters();
+    try {
+      auto sensor = sensors_.at(stream);
+      auto &filters = stream == COLOR_LEFT    ? left_color_filter_list_
+                      : stream == COLOR_RIGHT ? right_color_filter_list_
+                                              : color_filter_list_;
+      filters = sensor->createRecommendedFilters();
+    } catch (const std::exception &e) {
+      RCLCPP_DEBUG_STREAM(logger_,
+                          "Failed to get " << stream_name_[stream] << " filters: " << e.what());
     }
   }
   if (color_filter_list_.empty() && left_color_filter_list_.empty() &&

@@ -6733,8 +6733,25 @@ void OBCameraNode::publishDepthPointCloud(const std::shared_ptr<ob::FrameSet> &f
   }
   auto point_size = result_frame->dataSize() / sizeof(OBPoint);
   auto *points = static_cast<OBPoint *>(result_frame->data());
-  auto width = depth_frame->width() / point_cloud_decimation_filter_factor_;
-  auto height = depth_frame->height() / point_cloud_decimation_filter_factor_;
+  if (point_size == 0) {
+    RCLCPP_WARN_THROTTLE(logger_, *node_->get_clock(), 5000, "No points in SDK depth point cloud");
+    return;
+  }
+  auto width = static_cast<uint32_t>(point_size);
+  uint32_t height = 1;
+  if (ordered_pc_) {
+    // The SDK pads decimated point clouds to multiples of four.
+    const auto points_frame = result_frame->as<ob::PointsFrame>();
+    width = points_frame->getWidth();
+    height = points_frame->getHeight();
+    if (static_cast<size_t>(width) * height != point_size) {
+      RCLCPP_ERROR_STREAM_THROTTLE(logger_, *node_->get_clock(), 5000,
+                                   "SDK depth point cloud dimensions "
+                                       << width << " x " << height << " do not match point count "
+                                       << point_size);
+      return;
+    }
+  }
   auto point_cloud_msg = std::make_unique<sensor_msgs::msg::PointCloud2>();
   sensor_msgs::PointCloud2Modifier modifier(*point_cloud_msg);
   modifier.setPointCloud2FieldsByString(1, "xyz");

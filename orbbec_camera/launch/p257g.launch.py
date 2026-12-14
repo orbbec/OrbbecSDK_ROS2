@@ -42,6 +42,12 @@ def load_launch_values(context, args):
         for key, value in overrides.items():
             if key in values:
                 values[key] = value
+    sync_mode = str(values['sync_mode']).upper()
+    if sync_mode not in ('', 'STANDALONE', 'SECONDARY'):
+        raise ValueError('sync_mode must be empty, STANDALONE or SECONDARY')
+    values['sync_mode'] = sync_mode
+    if not 1 <= int(str(values['point_cloud_decimation_filter_factor'])) <= 8:
+        raise ValueError('point_cloud_decimation_filter_factor must be between 1 and 8')
     return values
 
 
@@ -49,14 +55,16 @@ def load_parameters(args, values):
     string_params = {
         'camera_name', 'serial_number', 'usb_port', 'uvc_backend', 'time_domain',
         'log_level', 'log_file_name', 'frame_timestamp_csv_file',
-        'bag_filename', 'bag_record_filename',
+        'bag_filename', 'bag_record_filename', 'sync_mode', 'color_powerline_freq',
         'timestamp_clock_type', 'frame_aggregate_mode',
         'accel_rate', 'accel_range', 'gyro_rate', 'gyro_range',
         'stereo_model_type', 'stereo_rectify_mode', 'disparity_to_depth_mode',
-        'align_mode', 'align_target_stream',
+        'align_mode', 'align_target_stream', 'hole_filling_filter_mode',
+        'cloud_frame_id', 'depth_colorizer_mode',
     }
     float_params = {'tf_publish_rate', 'diagnostic_period', 'time_sync_period',
-                    'linear_accel_cov', 'angular_vel_cov'}
+                    'linear_accel_cov', 'angular_vel_cov', 'spatial_filter_alpha',
+                    'temporal_filter_diff_threshold', 'temporal_filter_weight'}
     parameters = {}
     for arg in args:
         if arg.name == 'config_file_path':
@@ -126,6 +134,13 @@ def generate_launch_description():
         DeclareLaunchArgument('uvc_backend', default_value='v4l2'),
         DeclareLaunchArgument('time_domain', default_value='global'),
         DeclareLaunchArgument('enable_frame_sync', default_value='true'),
+        DeclareLaunchArgument('sync_mode', default_value='',
+                              description='STANDALONE or SECONDARY. Empty keeps the device setting.'),
+        DeclareLaunchArgument('color_delay_us', default_value='0'),
+        DeclareLaunchArgument('trigger2image_delay_us', default_value='0'),
+        DeclareLaunchArgument('trigger_out_delay_us', default_value='0'),
+        DeclareLaunchArgument('trigger_out_enabled', default_value='true'),
+        DeclareLaunchArgument('depth_delay_us', default_value='0'),
         DeclareLaunchArgument('left_color_width', default_value='0'),
         DeclareLaunchArgument('left_color_height', default_value='0'),
         DeclareLaunchArgument('left_color_fps', default_value='0'),
@@ -155,6 +170,29 @@ def generate_launch_description():
             'right_color.image_raw.enable_pub_plugins',
             default_value='["image_transport/compressed", "image_transport/raw", '
                           '"image_transport/theora"]'),
+        # Shared color controls for both eyes.
+        DeclareLaunchArgument('enable_color_auto_exposure', default_value='true'),
+        DeclareLaunchArgument('color_exposure', default_value='-1'),
+        DeclareLaunchArgument('color_ae_max_exposure', default_value='-1'),
+        DeclareLaunchArgument('color_gain', default_value='-1'),
+        DeclareLaunchArgument('enable_color_auto_white_balance', default_value='true'),
+        DeclareLaunchArgument('color_white_balance', default_value='-1'),
+        DeclareLaunchArgument('color_brightness', default_value='-1'),
+        DeclareLaunchArgument('color_contrast', default_value='-1'),
+        DeclareLaunchArgument('color_saturation', default_value='-1'),
+        DeclareLaunchArgument('color_sharpness', default_value='-1'),
+        DeclareLaunchArgument('color_backlight_compensation', default_value='-1'),
+        DeclareLaunchArgument('color_powerline_freq', default_value=''),
+        DeclareLaunchArgument('color_ae_roi_left', default_value='-1'),
+        DeclareLaunchArgument('color_ae_roi_top', default_value='-1'),
+        DeclareLaunchArgument('color_ae_roi_right', default_value='-1'),
+        DeclareLaunchArgument('color_ae_roi_bottom', default_value='-1'),
+        DeclareLaunchArgument('enable_left_color_undistortion', default_value='false'),
+        DeclareLaunchArgument('enable_left_color_decimation_filter', default_value='false'),
+        DeclareLaunchArgument('left_color_decimation_filter_scale', default_value='-1'),
+        DeclareLaunchArgument('enable_right_color_undistortion', default_value='false'),
+        DeclareLaunchArgument('enable_right_color_decimation_filter', default_value='false'),
+        DeclareLaunchArgument('right_color_decimation_filter_scale', default_value='-1'),
         DeclareLaunchArgument('depth_width', default_value='0'),
         DeclareLaunchArgument('depth_height', default_value='0'),
         DeclareLaunchArgument('depth_fps', default_value='0'),
@@ -171,9 +209,36 @@ def generate_launch_description():
         DeclareLaunchArgument('.depth.image_raw.format', default_value='png'),
         DeclareLaunchArgument('.depth.image_raw.compressed.format', default_value='png'),
         DeclareLaunchArgument('enable_confidence', default_value='true'),
+        # Depth post-processing leaves confidence in the original depth pixel grid.
+        DeclareLaunchArgument('enable_decimation_filter', default_value='false'),
+        DeclareLaunchArgument('decimation_filter_scale', default_value='-1'),
+        DeclareLaunchArgument('enable_threshold_filter', default_value='false'),
+        DeclareLaunchArgument('threshold_filter_min', default_value='-1'),
+        DeclareLaunchArgument('threshold_filter_max', default_value='-1'),
+        DeclareLaunchArgument('enable_spatial_fast_filter', default_value='false'),
+        DeclareLaunchArgument('spatial_fast_filter_radius', default_value='-1'),
+        DeclareLaunchArgument('enable_spatial_moderate_filter', default_value='false'),
+        DeclareLaunchArgument('spatial_moderate_filter_diff_threshold', default_value='-1'),
+        DeclareLaunchArgument('spatial_moderate_filter_magnitude', default_value='-1'),
+        DeclareLaunchArgument('spatial_moderate_filter_radius', default_value='-1'),
+        DeclareLaunchArgument('enable_spatial_filter', default_value='false'),
+        DeclareLaunchArgument('spatial_filter_alpha', default_value='-1.0'),
+        DeclareLaunchArgument('spatial_filter_diff_threshold', default_value='-1'),
+        DeclareLaunchArgument('spatial_filter_magnitude', default_value='-1'),
+        DeclareLaunchArgument('spatial_filter_radius', default_value='-1'),
+        DeclareLaunchArgument('enable_temporal_filter', default_value='false'),
+        DeclareLaunchArgument('temporal_filter_diff_threshold', default_value='-1.0'),
+        DeclareLaunchArgument('temporal_filter_weight', default_value='-1.0'),
+        DeclareLaunchArgument('enable_hole_filling_filter', default_value='false'),
+        DeclareLaunchArgument('hole_filling_filter_mode', default_value=''),
         DeclareLaunchArgument('enable_point_cloud', default_value='false'),
         DeclareLaunchArgument('enable_colored_point_cloud', default_value='false',
                               description='Publish XYZRGB using aligned left color and depth.'),
+        DeclareLaunchArgument('point_cloud_qos', default_value='default'),
+        DeclareLaunchArgument('ordered_pc', default_value='false'),
+        DeclareLaunchArgument('point_cloud_decimation_filter_factor', default_value='1'),
+        DeclareLaunchArgument('cloud_frame_id', default_value=''),
+        DeclareLaunchArgument('depth_colorizer_mode', default_value='none'),
         DeclareLaunchArgument('depth_registration', default_value='false'),
         DeclareLaunchArgument('align_mode', default_value='SW'),
         DeclareLaunchArgument('align_target_stream', default_value='COLOR',

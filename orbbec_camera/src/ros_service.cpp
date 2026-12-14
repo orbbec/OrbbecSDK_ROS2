@@ -17,6 +17,7 @@
 #include "orbbec_camera/ob_camera_node.h"
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <rclcpp/rclcpp.hpp>
 #include <nlohmann/json.hpp>
 #include <thread>
@@ -1153,6 +1154,13 @@ void OBCameraNode::setAeRoiCallback(const std::shared_ptr<SetArrays ::Request>& 
                                     std::shared_ptr<SetArrays::Response>& response,
                                     const stream_index_pair& stream_index) {
   auto stream = stream_index.first;
+  if (request->data_param.size() != 4 ||
+      !std::all_of(request->data_param.begin(), request->data_param.end(),
+                   [](float value) { return std::isfinite(value); })) {
+    response->success = false;
+    response->message = "AE ROI requires four finite values: left, right, top, bottom";
+    return;
+  }
   if (isGemini301SeriesPID(device_->getDeviceInfo()->getPid()) &&
       (stream != OB_STREAM_COLOR && ae_reference_stream_ == "color")) {
     response->success = false;
@@ -1213,31 +1221,31 @@ void OBCameraNode::setAeRoiCallback(const std::shared_ptr<SetArrays ::Request>& 
         break;
       case OB_STREAM_COLOR:
       case OB_STREAM_COLOR_LEFT:
-      case OB_STREAM_COLOR_RIGHT:
-        config.x0_left = (static_cast<short int>(request->data_param[0]) < 0)
-                             ? 0
-                             : static_cast<short int>(request->data_param[0]);
-        config.x0_left = (static_cast<short int>(request->data_param[0]) > width_[COLOR] - 1)
-                             ? width_[COLOR] - 1
-                             : config.x0_left;
-        config.y0_top = (static_cast<short int>(request->data_param[2]) < 0)
-                            ? 0
-                            : static_cast<short int>(request->data_param[2]);
-        config.y0_top = (static_cast<short int>(request->data_param[2]) > height_[COLOR] - 1)
-                            ? height_[COLOR] - 1
-                            : config.y0_top;
-        config.x1_right = (static_cast<short int>(request->data_param[1]) < 0)
-                              ? 0
-                              : static_cast<short int>(request->data_param[1]);
-        config.x1_right = (static_cast<short int>(request->data_param[1]) > width_[COLOR] - 1)
-                              ? width_[COLOR] - 1
-                              : config.x1_right;
-        config.y1_bottom = (static_cast<short int>(request->data_param[3]) < 0)
-                               ? 0
-                               : static_cast<short int>(request->data_param[3]);
-        config.y1_bottom = (static_cast<short int>(request->data_param[3]) > height_[COLOR] - 1)
-                               ? height_[COLOR] - 1
-                               : config.y1_bottom;
+      case OB_STREAM_COLOR_RIGHT: {
+        if (!isPropertyWritable(device_, OB_STRUCT_COLOR_AE_ROI)) {
+          response->success = false;
+          response->message = "Color AE ROI is not supported by this device";
+          return;
+        }
+        const int width = width_[stream_index];
+        const int height = height_[stream_index];
+        if (width <= 0 || height <= 0) {
+          response->success = false;
+          response->message = "Color stream dimensions are unavailable";
+          return;
+        }
+        const auto clamp_coordinate = [](float value, int limit) {
+          return static_cast<int16_t>(std::clamp(value, 0.0f, static_cast<float>(limit - 1)));
+        };
+        config.x0_left = clamp_coordinate(request->data_param[0], width);
+        config.x1_right = clamp_coordinate(request->data_param[1], width);
+        config.y0_top = clamp_coordinate(request->data_param[2], height);
+        config.y1_bottom = clamp_coordinate(request->data_param[3], height);
+        if (config.x0_left > config.x1_right || config.y0_top > config.y1_bottom) {
+          response->success = false;
+          response->message = "AE ROI requires left <= right and top <= bottom";
+          return;
+        }
         device_->setStructuredData(OB_STRUCT_COLOR_AE_ROI,
                                    reinterpret_cast<const uint8_t*>(&config), sizeof(config));
         device_->getStructuredData(OB_STRUCT_COLOR_AE_ROI, reinterpret_cast<uint8_t*>(&config),
@@ -1250,7 +1258,10 @@ void OBCameraNode::setAeRoiCallback(const std::shared_ptr<SetArrays ::Request>& 
         color_ae_roi_top_ = config.y0_top;
         color_ae_roi_right_ = config.x1_right;
         color_ae_roi_bottom_ = config.y1_bottom;
+        color_ae_roi_last_width_ = width;
+        color_ae_roi_last_height_ = height;
         break;
+      }
       default:
         RCLCPP_ERROR(logger_, "%s NOT a video stream", __FUNCTION__);
         response->success = false;

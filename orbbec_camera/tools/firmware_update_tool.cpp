@@ -625,6 +625,11 @@ std::shared_ptr<ob::Device> waitForReconnect(const rclcpp::Logger &logger,
           if (!identity.serial_number.empty() && serial != identity.serial_number) {
             throw std::runtime_error("Device serial number changed during recovery");
           }
+          if (safeString(device_info->getFirmwareVersion()).empty()) {
+            RCLCPP_INFO(logger, "GMSL firmware version is not ready, retrying...");
+            std::this_thread::sleep_for(std::chrono::milliseconds(args.reconnect_poll_ms));
+            continue;
+          }
           // DeviceInfo may be cached. This public property performs a live device
           // protocol read; one complete response is sufficient to confirm access.
           OBDeviceTemperature temperature{};

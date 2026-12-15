@@ -85,6 +85,13 @@ def load_parameters(args, values):
                 parameters[arg.name] = value
             else:
                 parameters[arg.name] = [str(value)]
+        elif arg.name == 'enable_temperature_compensation':
+            if value in ('', None):
+                continue
+            value = convert_value(value)
+            if not isinstance(value, bool):
+                raise ValueError('enable_temperature_compensation must be empty, true or false')
+            parameters[arg.name] = value
         elif arg.name == 'confidence_threshold':
             parameters[arg.name] = int(str(value))
         elif arg.name in string_params or arg.name.endswith(('_format', '_qos', '_qos_history')):
@@ -123,6 +130,8 @@ def generate_launch_description():
         DeclareLaunchArgument('show_fps_enable', default_value='false'),
         DeclareLaunchArgument('enable_sync_host_time', default_value='true'),
         DeclareLaunchArgument('enable_heartbeat', default_value='false'),
+        DeclareLaunchArgument('enable_temperature_compensation', default_value='',
+                              description='true or false. Empty keeps the device setting.'),
         DeclareLaunchArgument('enable_firmware_log', default_value='false'),
         DeclareLaunchArgument('time_sync_period', default_value='60.0'),
         DeclareLaunchArgument('timestamp_clock_type', default_value=''),

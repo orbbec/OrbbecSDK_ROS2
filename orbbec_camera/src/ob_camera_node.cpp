@@ -1263,6 +1263,31 @@ void OBCameraNode::setupDevices() {
         logger_, "Current heartbeat: "
                      << (device_->getBoolProperty(OB_PROP_HEARTBEAT_BOOL) ? "ON" : "OFF")));
   }
+  const bool set_temperature_compensation =
+      should_apply_launch_config("enable_temperature_compensation");
+  if (device_->isPropertySupported(OB_PROP_TEMPERATURE_COMPENSATION_BOOL,
+                                   OB_PERMISSION_READ_WRITE)) {
+    try {
+      const bool current = device_->getBoolProperty(OB_PROP_TEMPERATURE_COMPENSATION_BOOL);
+      bool enabled = current;
+      setAndGetNodeParameter<bool>(enabled, "enable_temperature_compensation", current);
+      if (set_temperature_compensation) {
+        device_->setBoolProperty(OB_PROP_TEMPERATURE_COMPENSATION_BOOL, enabled);
+        const bool actual = device_->getBoolProperty(OB_PROP_TEMPERATURE_COMPENSATION_BOOL);
+        if (actual != enabled) {
+          RCLCPP_WARN_STREAM(
+              logger_, "Temperature compensation readback does not match the requested setting");
+        }
+        RCLCPP_INFO_STREAM(logger_,
+                           "Current temperature compensation: " << (actual ? "ON" : "OFF"));
+      }
+    } catch (const ob::Error &e) {
+      RCLCPP_WARN_STREAM(logger_, "Failed to configure temperature compensation: "
+                                      << orbbec_camera::formatObErrorWithStatus(e));
+    }
+  } else if (set_temperature_compensation) {
+    RCLCPP_WARN_STREAM(logger_, "Temperature compensation is not supported by this device");
+  }
   if (should_apply_launch_config("enable_fps_boost") &&
       device_->isPropertySupported(OB_PROP_FPS_BOOST_BOOL, OB_PERMISSION_READ_WRITE)) {
     TRY_TO_SET_PROPERTY(setBoolProperty, OB_PROP_FPS_BOOST_BOOL, enable_fps_boost_);

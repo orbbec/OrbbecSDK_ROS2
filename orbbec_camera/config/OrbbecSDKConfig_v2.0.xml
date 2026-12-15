@@ -438,11 +438,6 @@
             <FirmwareUpgradeFoolproof>1</FirmwareUpgradeFoolproof>
 
             <Depth>
-                <!-- StereoModelFilter max valid depth distance, unit: mm, default: 10000 (10m).
-                Must be > 0. Recommended range: 3000~15000 depending on scene distance needs.
-                Depth values beyond this limit will be truncated/invalidated by the stereo model
-                processing path. -->
-                <TruncationDistanceMm>10000</TruncationDistanceMm>
                 <StreamFailedRetry>0</StreamFailedRetry>
                 <!-- Open flow waits for the timeout period of the first frame of data, after which
                 the open flow will fail -->

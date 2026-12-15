@@ -111,11 +111,11 @@ bool isP257GColorStream(uint32_t pid, const stream_index_pair &stream) {
 }
 
 bool isPhysisRawColor(uint32_t pid, OBFrameType type, OBFormat format) {
-  if (pid == PHYSIS_257G_PID && (type == OB_FRAME_COLOR_LEFT || type == OB_FRAME_COLOR_RIGHT)) {
+  if ((pid == PHYSIS_257G_PID && (type == OB_FRAME_COLOR_LEFT || type == OB_FRAME_COLOR_RIGHT)) ||
+      (pid == PHYSIS_157G_PID && type == OB_FRAME_COLOR)) {
     return format == OB_FORMAT_RW10 || format == OB_FORMAT_Y10 || format == OB_FORMAT_RW16;
   }
-  return pid == PHYSIS_157G_PID && type == OB_FRAME_COLOR &&
-         (format == OB_FORMAT_Y10 || format == OB_FORMAT_RW16);
+  return false;
 }
 
 bool convertUnpackedRaw10ToMono8(const uint8_t *data, size_t data_size, int width, int height,

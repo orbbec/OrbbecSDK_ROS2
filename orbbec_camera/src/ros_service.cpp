@@ -605,7 +605,7 @@ void OBCameraNode::getPointCloudDecimationCallback(
     std::shared_ptr<GetInt32::Response>& response) {
   (void)request;
   try {
-    response->data = point_cloud_decimation_filter_factor_;
+    response->data = point_cloud_decimation_filter_factor_.load();
     response->success = true;
   } catch (const std::exception& e) {
     response->success = false;
@@ -633,9 +633,8 @@ void OBCameraNode::setPointCloudDecimationCallback(
   }
 
   try {
-    point_cloud_decimation_filter_factor_ = request->data;
-    RCLCPP_INFO_STREAM(logger_, "Set point_cloud_decimation_filter_factor to "
-                                    << point_cloud_decimation_filter_factor_);
+    point_cloud_decimation_filter_factor_.store(request->data);
+    RCLCPP_INFO_STREAM(logger_, "Set point_cloud_decimation_filter_factor to " << request->data);
     response->success = true;
     response->message = "Point cloud decimation factor updated successfully";
   } catch (const std::exception& e) {

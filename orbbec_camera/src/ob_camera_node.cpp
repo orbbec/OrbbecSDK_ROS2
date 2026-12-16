@@ -2333,7 +2333,8 @@ void OBCameraNode::syncApplicationPointCloudConfigForExport() {
     point_cloud_config->enable(enable_point_cloud_ || enable_colored_point_cloud_);
     point_cloud_config->setFormat(enable_colored_point_cloud_ ? OB_FORMAT_RGB_POINT
                                                               : OB_FORMAT_POINT);
-    point_cloud_config->setDecimationFactor(std::max(1, point_cloud_decimation_filter_factor_));
+    point_cloud_config->setDecimationFactor(
+        std::max(1, point_cloud_decimation_filter_factor_.load()));
 
     auto align_mode = ALIGN_DISABLE;
     if (depth_registration_) {
@@ -2528,7 +2529,7 @@ void OBCameraNode::syncConfigJsonApplicationConfig() {
             point_cloud_enabled && point_cloud_format == OB_FORMAT_RGB_POINT;
       }
       if (!isLaunchParamProvided("point_cloud_decimation_filter_factor")) {
-        point_cloud_decimation_filter_factor_ = point_cloud_config->decimationFactor();
+        point_cloud_decimation_filter_factor_.store(point_cloud_config->decimationFactor());
       }
       if (!isLaunchParamProvided("enable_frame_sync")) {
         enable_frame_sync_ = point_cloud_config->isFrameSyncEnabled();
@@ -5203,8 +5204,9 @@ void OBCameraNode::getParameters() {
   setAndGetNodeParameter<std::string>(color_info_url_, "color_info_url", "");
   setAndGetNodeParameter<bool>(enable_colored_point_cloud_, "enable_colored_point_cloud", false);
   setAndGetNodeParameter<bool>(enable_point_cloud_, "enable_point_cloud", false);
-  setAndGetNodeParameter<int>(point_cloud_decimation_filter_factor_,
-                              "point_cloud_decimation_filter_factor", 1);
+  int point_cloud_decimation = point_cloud_decimation_filter_factor_.load();
+  setAndGetNodeParameter<int>(point_cloud_decimation, "point_cloud_decimation_filter_factor", 1);
+  point_cloud_decimation_filter_factor_.store(point_cloud_decimation);
   setAndGetNodeParameter<std::string>(point_cloud_qos_, "point_cloud_qos", "default");
   setAndGetNodeParameter<std::string>(colorizer_mode_, "depth_colorizer_mode", "none");
   colorizer_mode_ = lowerParameterValue(colorizer_mode_);
@@ -6750,18 +6752,18 @@ void OBCameraNode::publishDepthPointCloud(const std::shared_ptr<ob::FrameSet> &f
   float depth_scale = depth_frame->getValueScale();
   depth_point_cloud_filter_.setPositionDataScaled(depth_scale);
   depth_point_cloud_filter_.setCreatePointFormat(OB_FORMAT_POINT);
-  depth_point_cloud_filter_.setDecimationFactor(point_cloud_decimation_filter_factor_);
+  depth_point_cloud_filter_.setDecimationFactor(point_cloud_decimation_filter_factor_.load());
   auto result_frame = depth_point_cloud_filter_.process(depth_frame);
   if (!result_frame) {
     RCLCPP_ERROR_STREAM(logger_, "Failed to process depth frame");
     return;
   }
   auto point_size = result_frame->dataSize() / sizeof(OBPoint);
-  auto *points = static_cast<OBPoint *>(result_frame->data());
   if (point_size == 0) {
     RCLCPP_WARN_THROTTLE(logger_, *node_->get_clock(), 5000, "No points in SDK depth point cloud");
     return;
   }
+  auto *points = static_cast<OBPoint *>(result_frame->data());
   auto width = static_cast<uint32_t>(point_size);
   uint32_t height = 1;
   if (ordered_pc_) {
@@ -6780,11 +6782,10 @@ void OBCameraNode::publishDepthPointCloud(const std::shared_ptr<ob::FrameSet> &f
   auto point_cloud_msg = std::make_unique<sensor_msgs::msg::PointCloud2>();
   sensor_msgs::PointCloud2Modifier modifier(*point_cloud_msg);
   modifier.setPointCloud2FieldsByString(1, "xyz");
-  modifier.resize(width * height);
+  modifier.resize(point_size);
   point_cloud_msg->width = width;
   point_cloud_msg->height = height;
   point_cloud_msg->row_step = point_cloud_msg->width * point_cloud_msg->point_step;
-  point_cloud_msg->data.resize(point_cloud_msg->height * point_cloud_msg->row_step);
   sensor_msgs::PointCloud2Iterator<float> iter_x(*point_cloud_msg, "x");
   sensor_msgs::PointCloud2Iterator<float> iter_y(*point_cloud_msg, "y");
   sensor_msgs::PointCloud2Iterator<float> iter_z(*point_cloud_msg, "z");
@@ -6802,15 +6803,12 @@ void OBCameraNode::publishDepthPointCloud(const std::shared_ptr<ob::FrameSet> &f
     }
   }
   if (valid_count == 0) {
-    RCLCPP_WARN(logger_, "No valid point in point cloud");
+    RCLCPP_WARN_THROTTLE(logger_, *node_->get_clock(), 5000, "No valid point in point cloud");
     return;
   }
   if (!ordered_pc_) {
     point_cloud_msg->is_dense = true;
-    point_cloud_msg->width = valid_count;
-    point_cloud_msg->height = 1;
     modifier.resize(valid_count);
-    point_cloud_msg->row_step = point_cloud_msg->width * point_cloud_msg->point_step;
   }
   auto frame_timestamp = getFrameTimestampUs(depth_frame);
   auto timestamp = fromUsToROSTime(frame_timestamp);
@@ -6892,7 +6890,7 @@ void OBCameraNode::publishColoredPointCloud(const std::shared_ptr<ob::FrameSet> 
   auto depth_scale = depth_frame->getValueScale();
   color_point_cloud_filter_.setPositionDataScaled(depth_scale);
   color_point_cloud_filter_.setCreatePointFormat(OB_FORMAT_RGB_POINT);
-  color_point_cloud_filter_.setDecimationFactor(point_cloud_decimation_filter_factor_);
+  color_point_cloud_filter_.setDecimationFactor(point_cloud_decimation_filter_factor_.load());
   auto input = frame_set;
   if (physis) {
     // The SDK point cloud filter takes OB_FRAME_COLOR. Keep the left buffer and calibration.
@@ -6910,24 +6908,37 @@ void OBCameraNode::publishColoredPointCloud(const std::shared_ptr<ob::FrameSet> 
     return;
   }
   auto point_size = result_frame->dataSize() / sizeof(OBColorPoint);
+  if (point_size == 0) {
+    RCLCPP_WARN_THROTTLE(logger_, *node_->get_clock(), 5000,
+                         "No points in SDK colored point cloud");
+    return;
+  }
   auto *point_cloud = static_cast<OBColorPoint *>(result_frame->data());
-  const auto points_frame = result_frame->as<ob::PointsFrame>();
-  auto width =
-      physis ? points_frame->getWidth() : color_width / point_cloud_decimation_filter_factor_;
-  auto height =
-      physis ? points_frame->getHeight() : color_height / point_cloud_decimation_filter_factor_;
+  auto width = static_cast<uint32_t>(point_size);
+  uint32_t height = 1;
+  if (ordered_pc_) {
+    const auto points_frame = result_frame->as<ob::PointsFrame>();
+    width = points_frame->getWidth();
+    height = points_frame->getHeight();
+    if (static_cast<size_t>(width) * height != point_size) {
+      RCLCPP_ERROR_STREAM_THROTTLE(logger_, *node_->get_clock(), 5000,
+                                   "SDK colored point cloud dimensions "
+                                       << width << " x " << height << " do not match point count "
+                                       << point_size);
+      return;
+    }
+  }
   auto point_cloud_msg = std::make_unique<sensor_msgs::msg::PointCloud2>();
   sensor_msgs::PointCloud2Modifier modifier(*point_cloud_msg);
   modifier.setPointCloud2FieldsByString(1, "xyz");
-  modifier.resize(width * height);
-  point_cloud_msg->width = width;
-  point_cloud_msg->height = height;
   std::string format_str = "rgb";
   point_cloud_msg->point_step =
       addPointField(*point_cloud_msg, format_str, 1, sensor_msgs::msg::PointField::FLOAT32,
                     static_cast<int>(point_cloud_msg->point_step));
+  modifier.resize(point_size);
+  point_cloud_msg->width = width;
+  point_cloud_msg->height = height;
   point_cloud_msg->row_step = point_cloud_msg->width * point_cloud_msg->point_step;
-  point_cloud_msg->data.resize(point_cloud_msg->height * point_cloud_msg->row_step);
   sensor_msgs::PointCloud2Iterator<float> iter_x(*point_cloud_msg, "x");
   sensor_msgs::PointCloud2Iterator<float> iter_y(*point_cloud_msg, "y");
   sensor_msgs::PointCloud2Iterator<float> iter_z(*point_cloud_msg, "z");
@@ -6952,15 +6963,12 @@ void OBCameraNode::publishColoredPointCloud(const std::shared_ptr<ob::FrameSet> 
   }
 
   if (valid_count == 0) {
-    RCLCPP_WARN(logger_, "No valid points in point cloud");
+    RCLCPP_WARN_THROTTLE(logger_, *node_->get_clock(), 5000, "No valid points in point cloud");
     return;
   }
   if (!ordered_pc_) {
     point_cloud_msg->is_dense = true;
-    point_cloud_msg->width = valid_count;
-    point_cloud_msg->height = 1;
     modifier.resize(valid_count);
-    point_cloud_msg->row_step = point_cloud_msg->width * point_cloud_msg->point_step;
   }
   auto frame_timestamp = getFrameTimestampUs(depth_frame);
   const auto color_stream = physis ? COLOR_LEFT : COLOR;

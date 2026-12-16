@@ -29,10 +29,22 @@
     ros2 service call /camera/set_color_flip std_srvs/srv/SetBool '{data: true}'
     ros2 service call /camera/set_color_rotation orbbec_camera_msgs/srv/SetInt32 '{data: 180}'
     ```
-*   `/camera/set_color_ae_roi`
+*   `/camera/set_color_ae_roi`, `/camera/set_left_color_ae_roi`, `/camera/set_right_color_ae_roi`
+
+    Set the color auto-exposure region of interest (AE ROI). Pass four pixel coordinates in `data_param` in the order `[left, right, top, bottom]`, with `left <= right` and `top <= bottom`. The driver clamps coordinates to the image bounds of the selected stream.
+
+    Choose one command for an enabled color stream. The left and right streams share one AE ROI, so the last successful call takes effect.
+
     ```bash
-    # data_param: [Left, Right, Top, Bottom]
-    ros2 service call /camera/set_color_ae_roi orbbec_camera_msgs/srv/SetArrays '{data_param: [0,1279,0,719]}'
+    ros2 service call /camera/set_color_ae_roi orbbec_camera_msgs/srv/SetArrays '{data_param: [0, 1279, 0, 719]}'
+    ```
+
+    ```bash
+    ros2 service call /camera/set_left_color_ae_roi orbbec_camera_msgs/srv/SetArrays '{data_param: [0, 1279, 0, 719]}'
+    ```
+
+    ```bash
+    ros2 service call /camera/set_right_color_ae_roi orbbec_camera_msgs/srv/SetArrays '{data_param: [0, 1279, 0, 719]}'
     ```
 
 *   `/camera/toggle_left_color`, `/camera/toggle_right_color`

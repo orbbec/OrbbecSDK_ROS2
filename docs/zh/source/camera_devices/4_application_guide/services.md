@@ -29,10 +29,22 @@
     ros2 service call /camera/set_color_flip std_srvs/srv/SetBool '{data: true}'
     ros2 service call /camera/set_color_rotation orbbec_camera_msgs/srv/SetInt32 '{data: 180}'
     ```
-*   `/camera/set_color_ae_roi`
+*   `/camera/set_color_ae_roi`、`/camera/set_left_color_ae_roi`、`/camera/set_right_color_ae_roi`
+
+    设置彩色自动曝光区域（AE ROI）。`data_param` 按 `[左, 右, 上, 下]` 的顺序传入 4 个像素坐标，要求左 ≤ 右、上 ≤ 下。驱动会将越界坐标限制在所选彩色流的图像边界内。
+
+    根据已启用的彩色流选择一条命令。左右目共用一个 AE ROI，以最后一次成功设置的区域为准。
+
     ```bash
-    # data_param: [左, 右, 上, 下]
-    ros2 service call /camera/set_color_ae_roi orbbec_camera_msgs/srv/SetArrays '{data_param: [0,1279,0,719]}'
+    ros2 service call /camera/set_color_ae_roi orbbec_camera_msgs/srv/SetArrays '{data_param: [0, 1279, 0, 719]}'
+    ```
+
+    ```bash
+    ros2 service call /camera/set_left_color_ae_roi orbbec_camera_msgs/srv/SetArrays '{data_param: [0, 1279, 0, 719]}'
+    ```
+
+    ```bash
+    ros2 service call /camera/set_right_color_ae_roi orbbec_camera_msgs/srv/SetArrays '{data_param: [0, 1279, 0, 719]}'
     ```
 
 *   `/camera/toggle_left_color`、`/camera/toggle_right_color`

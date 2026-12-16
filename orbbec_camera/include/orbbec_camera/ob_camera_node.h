@@ -607,11 +607,13 @@ class OBCameraNode {
   void setIRLongExposureCallback(const std::shared_ptr<std_srvs::srv::SetBool::Request>& request,
                                  std::shared_ptr<std_srvs::srv::SetBool::Response>& response);
 
-  void publishPointCloud(const std::shared_ptr<ob::FrameSet>& frame_set);
+  void publishPointCloud(const std::shared_ptr<ob::FrameSet>& frame_set, int decimation_factor);
 
-  void publishDepthPointCloud(const std::shared_ptr<ob::FrameSet>& frame_set);
+  void publishDepthPointCloud(const std::shared_ptr<ob::FrameSet>& frame_set,
+                              int decimation_factor);
 
-  void publishColoredPointCloud(const std::shared_ptr<ob::FrameSet>& frame_set);
+  void publishColoredPointCloud(const std::shared_ptr<ob::FrameSet>& frame_set,
+                                int decimation_factor);
 
   void publishRawDepthImage(const std::shared_ptr<ob::Frame>& depth_frame);
 
@@ -995,6 +997,7 @@ class OBCameraNode {
   struct QueuedColorFrame {
     std::shared_ptr<ob::FrameSet> frame_set;
     std::chrono::steady_clock::time_point enqueue_time;
+    int point_cloud_decimation;
   };
   struct ColorQueueStats {
     size_t max_queue_size = 0;
@@ -1013,7 +1016,7 @@ class OBCameraNode {
   void enqueueColorFrame(ColorFrameQueue& queue, std::mutex& mutex,
                          std::condition_variable& condition_variable, ColorQueueStats& stats,
                          int capacity_frames, const std::shared_ptr<ob::FrameSet>& frame_set,
-                         const char* queue_name);
+                         int point_cloud_decimation, const char* queue_name);
   ColorQueueStatsSnapshot getColorQueueStats(ColorFrameQueue& queue, std::mutex& mutex,
                                              ColorQueueStats& stats, int capacity_frames,
                                              bool reset);

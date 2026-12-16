@@ -168,7 +168,8 @@ inline bool isGemini301SeriesPID(uint32_t pid) {
 
 inline bool isGmslCameraPID(uint32_t pid) {
   return pid == GEMINI_335LG_PID || pid == GEMINI_338LG_PID || pid == GEMINI_345LG_PID ||
-         pid == GEMINI_305G_PID || pid == GEMINI_309G_PID;
+         pid == GEMINI_305G_PID || pid == GEMINI_309G_PID || pid == PHYSIS_157G_PID ||
+         pid == PHYSIS_257G_PID;
 }
 
 }  // namespace orbbec_camera

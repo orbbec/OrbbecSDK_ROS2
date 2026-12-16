@@ -42,10 +42,7 @@ def load_launch_values(context, args):
         for key, value in overrides.items():
             if key in values:
                 values[key] = value
-    sync_mode = str(values['sync_mode']).upper()
-    if sync_mode not in ('', 'STANDALONE', 'SECONDARY'):
-        raise ValueError('sync_mode must be empty, STANDALONE or SECONDARY')
-    values['sync_mode'] = sync_mode
+    values['sync_mode'] = str(values['sync_mode']).upper()
     if not 1 <= int(str(values['point_cloud_decimation_filter_factor'])) <= 8:
         raise ValueError('point_cloud_decimation_filter_factor must be between 1 and 8')
     return values
@@ -143,13 +140,15 @@ def generate_launch_description():
         DeclareLaunchArgument('uvc_backend', default_value='v4l2'),
         DeclareLaunchArgument('time_domain', default_value='global'),
         DeclareLaunchArgument('enable_frame_sync', default_value='true'),
-        DeclareLaunchArgument('sync_mode', default_value='',
-                              description='STANDALONE or SECONDARY. Empty keeps the device setting.'),
+        DeclareLaunchArgument('sync_mode', default_value=''),
         DeclareLaunchArgument('color_delay_us', default_value='0'),
         DeclareLaunchArgument('trigger2image_delay_us', default_value='0'),
         DeclareLaunchArgument('trigger_out_delay_us', default_value='0'),
         DeclareLaunchArgument('trigger_out_enabled', default_value='true'),
+        DeclareLaunchArgument('frames_per_trigger', default_value='1'),
         DeclareLaunchArgument('depth_delay_us', default_value='0'),
+        DeclareLaunchArgument('gmsl_trigger_fps', default_value='3000'),
+        DeclareLaunchArgument('enable_gmsl_trigger', default_value='false'),
         DeclareLaunchArgument('left_color_width', default_value='0'),
         DeclareLaunchArgument('left_color_height', default_value='0'),
         DeclareLaunchArgument('left_color_fps', default_value='0'),

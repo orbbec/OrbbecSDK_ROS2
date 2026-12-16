@@ -108,6 +108,8 @@
   * 点云下采样因子。范围：`1–8`，`1`表示不下采样，数值越大下采样倍数越大。
 * **`bag_record_filename`**
   * 启动后使用 SDK 录制设备数据到指定 `.bag` 文件。为空时不自动录制。开始录制时会同时导出同名 JSON preset 文件，例如 `record.bag` 对应 `record.json`。
+* **`bag_record_compression`**
+  * SDK 录制 `.bag` 文件时默认启用压缩（`true`），设为 `false` 可关闭。该设置对自动录制和通过 `set_bag_recording` 服务启动的录制均生效，不影响 `ros2 bag record`。
 * **`bag_filename`**
   * 使用 SDK 回放指定 `.bag` 文件。设置后节点从 bag 文件创建回放设备，而不是连接真实相机。
   * 回放时图像和 IMU 流使用 bag 文件中录制的 profile，不会根据启动参数重新选择图像分辨率、帧率、格式或 IMU 的量程/采样率。
@@ -115,6 +117,8 @@
   * SDK bag 回放结束后是否循环播放。仅在设置 `bag_filename` 时生效。
 * **`enable_fps_boost`**
   * 启用设备 FPS Boost。仅在设备支持 `FPS Boost` 属性时生效。
+* **`enable_temperature_compensation`**
+  * 在支持温度补偿的设备上，启动时设为 `true` 启用温度补偿，设为 `false` 关闭。默认留空，保留设备当前设置。
 
 ## 传感器控制
 
@@ -154,7 +158,8 @@
 *   **`color_anti_flicker`**
     *   启用彩色防闪烁功能。Gemini 330 系列固件 `1.7.13` 及以上支持；Gemini 301 系列固件 `1.0.54` 及以上支持。
 *   **`enable_color_decimation_filter`** / **`color_decimation_filter_scale`**
-    *   启用彩色抽取滤波器并设置其比例。
+    *   启用彩色降采样并设置降采样倍数。倍数设为 `-1` 时沿用滤波器的当前值。
+    *   双目彩色流可独立配置。左目使用 `enable_left_color_decimation_filter` 和 `left_color_decimation_filter_scale`，右目使用 `enable_right_color_decimation_filter` 和 `right_color_decimation_filter_scale`。
 *   **`color_ae_roi_[left|right|top|bottom]`**
     *   设置彩色自动曝光ROI。
 *   **`color_denoising_level`**
@@ -305,8 +310,10 @@
     *   启用外参发布。
 *   **`ir_info_url`** / **`color_info_url`**
     *   设置IR/彩色相机信息的URL。
-*   **`enable_[color|depth|ir|left_ir|right_ir]_undistortion`**
-    *   启用对应图像流的 SDK 去畸变滤波器。双 IR 设备使用 `enable_left_ir_undistortion` / `enable_right_ir_undistortion`，单 IR 设备使用 `enable_ir_undistortion`。
+*   **`enable_[color|left_color|right_color|depth|ir|left_ir|right_ir]_undistortion`**
+    *   启用对应图像流的 SDK 去畸变滤波器。双目彩色流通过 `enable_left_color_undistortion` 和 `enable_right_color_undistortion` 分别控制左右目去畸变。
+    *   彩色输入为 RAW10（`RW10`）时，请关闭彩色去畸变和彩色降采样。
+    *   双 IR 设备使用 `enable_left_ir_undistortion` / `enable_right_ir_undistortion`，单 IR 设备使用 `enable_ir_undistortion`。
 
 ### 时间同步
 *   **`enable_sync_host_time`**
@@ -378,6 +385,8 @@
 
 ## 深度滤波器
 
+启动时如需自定义空域、均衡空域或时域滤波器，请同时设置对应滤波器下列出的全部调节参数。组内任一值为 `-1` 时，该组参数沿用滤波器的当前设置。
+
 *   **`enable_decimation_filter`**
     *   启用深度抽取滤波器。使用 `decimation_filter_scale` 设置。
 *   **`enable_hdr_merge`**
@@ -393,15 +402,16 @@
 * **`enable_false_positive_filter`**
   * 启用鬼影滤波。可减少重影噪声，使用示例和运行时调参方法请参考 [Gemini 330 系列 FalsePositiveFilter 使用说明](../5_advanced_guide/configuration/false_positive_filter.md)。
 *   **`enable_spatial_filter`**
-    *   启用深度空间滤波器。使用 `spatial_filter_alpha` 等设置。低 CPU 配置建议参考 [降低 CPU 使用率](../5_advanced_guide/performance/lower_cpu_usage.md)。
+    *   启用深度空域滤波。通过 `spatial_filter_alpha` 设置当前像素权重，`spatial_filter_diff_threshold` 设置边缘判定阈值，`spatial_filter_magnitude` 设置迭代次数，`spatial_filter_radius` 设置填洞半径。
+    *   低 CPU 配置建议参考 [降低 CPU 使用率](../5_advanced_guide/performance/lower_cpu_usage.md)。
 *   **`enable_temporal_filter`**
-    *   启用深度时间滤波器。使用 `temporal_filter_diff_threshold` 等设置。
+    *   启用深度时域滤波。通过 `temporal_filter_diff_threshold` 设置相邻帧的差异系数，`temporal_filter_weight` 设置当前帧权重。
 *   **`enable_hole_filling_filter`**
     *   启用深度孔洞填充滤波器。使用 `hole_filling_filter_mode` 设置。
 *   **`enable_spatial_fast_filter`**
     *   启用深度空间快速滤波器。使用 `spatial_fast_filter_radius` 设置。
 *   **`enable_spatial_moderate_filter`**
-    *   启用深度空间中等滤波器。使用 `spatial_moderate_filter_diff_threshold` 等设置。
+    *   启用深度均衡空域滤波。通过 `spatial_moderate_filter_diff_threshold` 设置边缘判定阈值，`spatial_moderate_filter_magnitude` 设置迭代次数，`spatial_moderate_filter_radius` 设置滤波窗口大小。
 *   **`enable_mgc_noise_removal_filter`**
     *   启用 MGC 降噪滤波器。适配机型包括 Astra Mini (S) Pro、DaBai Pro Max、DaBai DCW2。
 *   **`enable_lut_noise_removal_filter`**

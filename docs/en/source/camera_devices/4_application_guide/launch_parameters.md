@@ -108,6 +108,8 @@ The following are the launch parameters available:
   * Point cloud downsampling factor. Range: `1–8`. `1` means no downsampling.
 * **`bag_record_filename`**
   * Record device data to the specified SDK `.bag` file after startup. Leave empty to disable automatic recording. When recording starts, a JSON preset file with the same base name is also exported, for example `record.bag` creates `record.json`.
+* **`bag_record_compression`**
+  * Compress SDK `.bag` recordings by default (`true`). Set to `false` to disable compression. This applies to both automatic recording and recording started with `set_bag_recording`. It has no effect on `ros2 bag record`.
 * **`bag_filename`**
   * Play back the specified SDK `.bag` file. When set, the node creates a playback device from the bag file instead of connecting to a physical camera.
   * During playback, image and IMU streams use the profiles recorded in the bag file. The launch parameters do not select new image resolution, frame rate, format, or IMU range/sample rate profiles.
@@ -115,6 +117,8 @@ The following are the launch parameters available:
   * Loop SDK bag playback after the file reaches the end. This only takes effect when `bag_filename` is set.
 * **`enable_fps_boost`**
   * Enable device FPS Boost. This parameter only takes effect when the device supports the `FPS Boost` property.
+* **`enable_temperature_compensation`**
+  * On supported devices, set this to `true` or `false` at startup to enable or disable temperature compensation. Leave it empty (the default) to keep the device's current setting.
 
 ## Sensor Controls
 
@@ -154,7 +158,8 @@ The following are the launch parameters available:
 *   **`color_anti_flicker`**
     *   Enable Color anti-flicker. Supported by Gemini 330 series firmware `1.7.13` and above, and Gemini 301 series firmware `1.0.54` and above.
 *   **`enable_color_decimation_filter`** / **`color_decimation_filter_scale`**
-    *   Enable the Color decimation filter and set its scale.
+    *   Enable color decimation and set the downsampling factor. A scale of `-1` keeps the filter's current setting.
+    *   For stereo color streams, configure each side independently. Use `enable_left_color_decimation_filter` and `left_color_decimation_filter_scale` for the left stream, and `enable_right_color_decimation_filter` and `right_color_decimation_filter_scale` for the right stream.
 *   **`color_ae_roi_[left|right|top|bottom]`**
     *   Set Color auto exposure ROI.
 *   **`color_denoising_level`**
@@ -304,8 +309,10 @@ Set the stereo model, rectification mode, and confidence threshold at startup. I
     *   Enable the extrinsics publish.
 *   **`ir_info_url`** / **`color_info_url`**
     *   Set URL of the IR/color camera info.
-*   **`enable_[color|depth|ir|left_ir|right_ir]_undistortion`**
-    *   Enable the SDK undistortion filter for the selected image stream. Dual-IR devices use `enable_left_ir_undistortion` / `enable_right_ir_undistortion`; single-IR devices use `enable_ir_undistortion`.
+*   **`enable_[color|left_color|right_color|depth|ir|left_ir|right_ir]_undistortion`**
+    *   Enable SDK undistortion for the selected image stream. For stereo color streams, use `enable_left_color_undistortion` and `enable_right_color_undistortion` independently.
+    *   For RAW10 (`RW10`) color input, keep color undistortion and color decimation disabled.
+    *   For dual IR streams, use `enable_left_ir_undistortion` and `enable_right_ir_undistortion`. For a single IR stream, use `enable_ir_undistortion`.
 
 ### Time Synchronization
 * **`enable_sync_host_time`**
@@ -378,6 +385,8 @@ Set the stereo model, rectification mode, and confidence threshold at startup. I
 
 ## Depth Filters
 
+To customize a spatial, moderate spatial, or temporal filter at startup, set all tuning parameters listed for that filter together. If any value is `-1`, the filter keeps its existing settings.
+
 *   **`enable_decimation_filter`**
     *   Enable the Depth decimation filter. Set with `decimation_filter_scale`.
 *   **`enable_hdr_merge`**
@@ -393,15 +402,16 @@ Set the stereo model, rectification mode, and confidence threshold at startup. I
 * **`enable_false_positive_filter`**
   * Enable this option to reduce ghosting noise. For usage examples and runtime tuning, see [Gemini 330 Series FalsePositiveFilter Usage Guide](../5_advanced_guide/configuration/false_positive_filter.md).
 *   **`enable_spatial_filter`**
-    *   Enable the Depth spatial filter. Set with `spatial_filter_alpha`, etc. See [Lower CPU Usage](../5_advanced_guide/performance/lower_cpu_usage.md) for low-CPU configuration recommendations.
+    *   Enable spatial filtering for depth images. Set `spatial_filter_alpha` (current pixel weight), `spatial_filter_diff_threshold` (edge threshold), `spatial_filter_magnitude` (number of iterations), and `spatial_filter_radius` (hole-filling radius).
+    *   See [Lower CPU Usage](../5_advanced_guide/performance/lower_cpu_usage.md) for low-CPU configuration recommendations.
 *   **`enable_temporal_filter`**
-    *   Enable the Depth temporal filter. Set with `temporal_filter_diff_threshold`, etc.
+    *   Enable temporal filtering for depth images. Set `temporal_filter_diff_threshold` (difference scale between consecutive frames) and `temporal_filter_weight` (current frame weight).
 *   **`enable_hole_filling_filter`**
     *   Enable the Depth hole filling filter. Set with `hole_filling_filter_mode`.
 *   **`enable_spatial_fast_filter`**
     *   Enable the Depth spatial fast filter. Set with `spatial_fast_filter_radius`.
 *   **`enable_spatial_moderate_filter`**
-    *   Enable the Depth spatial moderate filter. Set with `spatial_moderate_filter_diff_threshold`, etc.
+    *   Enable moderate spatial filtering for depth images. Set `spatial_moderate_filter_diff_threshold` (edge threshold), `spatial_moderate_filter_magnitude` (number of iterations), and `spatial_moderate_filter_radius` (window size).
 *   **`enable_mgc_noise_removal_filter`**
     *   Enable the MGC noise removal filter. This parameter is available for Astra Mini (S) Pro, DaBai Pro Max, and DaBai DCW2.
 *   **`enable_lut_noise_removal_filter`**

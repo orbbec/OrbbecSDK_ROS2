@@ -91,7 +91,6 @@ def generate_launch_description():
         DeclareLaunchArgument('device_num', default_value='1'),
         # Bag recording: record the live stream to an Orbbec .bag file.
         DeclareLaunchArgument('bag_record_filename', default_value=''),
-        DeclareLaunchArgument('bag_record_compression', default_value='true'),
         # Bag playback: load an Orbbec .bag file as a virtual device.
         DeclareLaunchArgument('bag_filename', default_value=''),
         DeclareLaunchArgument('bag_loop', default_value='false'),

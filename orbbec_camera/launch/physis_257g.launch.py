@@ -153,7 +153,7 @@ def generate_launch_description():
         DeclareLaunchArgument('left_color_fps', default_value='0'),
         DeclareLaunchArgument('left_color_format', default_value='',
                               description='Empty uses RGB for alignment or colored point clouds '
-                                          'and YUYV otherwise. RAW10 publishes grayscale.'),
+                                          'and the SDK default otherwise. RAW10 publishes grayscale.'),
         DeclareLaunchArgument('enable_left_color', default_value='true'),
         DeclareLaunchArgument('left_color_qos', default_value='default'),
         DeclareLaunchArgument('left_color_qos_history', default_value='default'),
@@ -203,7 +203,7 @@ def generate_launch_description():
         DeclareLaunchArgument('depth_width', default_value='0'),
         DeclareLaunchArgument('depth_height', default_value='0'),
         DeclareLaunchArgument('depth_fps', default_value='0'),
-        DeclareLaunchArgument('depth_format', default_value='Y16'),
+        DeclareLaunchArgument('depth_format', default_value='ANY'),
         DeclareLaunchArgument('enable_depth', default_value='true'),
         DeclareLaunchArgument('depth_qos', default_value='default'),
         DeclareLaunchArgument('depth_qos_history', default_value='default'),
@@ -282,7 +282,7 @@ def generate_launch_description():
         values = load_launch_values(context, args)
         align = (convert_value(values['depth_registration'])
                  or convert_value(values['enable_colored_point_cloud']))
-        default_color_format = 'RGB' if align else 'YUYV'
+        default_color_format = 'RGB' if align else 'ANY'
         left_format = values['left_color_format']
         right_format = values['right_color_format']
         if convert_value(values['enable_depth']) and convert_value(values['enable_left_color']) \

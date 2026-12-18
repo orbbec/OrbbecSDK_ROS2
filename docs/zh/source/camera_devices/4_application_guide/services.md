@@ -319,11 +319,20 @@ ros2 service call /camera/get_color_queue_stats std_srvs/srv/SetBool '{data: tru
 
 ### 视差配置
 
+仅部分设备支持以下服务，具体取值范围以设备支持为准。参数超出范围时，服务会返回允许的取值范围。
+
 *   `/camera/set_disparity_range_mode`
+
+    设置视差搜索范围，可选值为 `64`、`128`、`256`。
+
     ```bash
-    ros2 service call /camera/set_disparity_range_mode orbbec_camera_msgs/srv/SetInt32 '{data: 0}'
+    ros2 service call /camera/set_disparity_range_mode orbbec_camera_msgs/srv/SetInt32 '{data: 64}'
     ```
+
 *   `/camera/set_disparity_search_offset`
+
+    设置视差搜索偏移量，取值为设备支持范围内的整数。
+
     ```bash
     ros2 service call /camera/set_disparity_search_offset orbbec_camera_msgs/srv/SetInt32 '{data: 0}'
     ```

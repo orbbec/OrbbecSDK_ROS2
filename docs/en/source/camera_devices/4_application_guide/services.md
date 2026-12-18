@@ -318,11 +318,20 @@ ros2 service call /camera/get_color_queue_stats std_srvs/srv/SetBool '{data: tru
 
 ### Disparity Configuration
 
+Only some devices support these services. Valid values vary by device. If a value is out of range, the service returns the allowed range.
+
 *   `/camera/set_disparity_range_mode`
+
+    Set the disparity search range to `64`, `128`, or `256`.
+
     ```bash
-    ros2 service call /camera/set_disparity_range_mode orbbec_camera_msgs/srv/SetInt32 '{data: 0}'
+    ros2 service call /camera/set_disparity_range_mode orbbec_camera_msgs/srv/SetInt32 '{data: 64}'
     ```
+
 *   `/camera/set_disparity_search_offset`
+
+    Set the disparity search offset to an integer within the range supported by the device.
+
     ```bash
     ros2 service call /camera/set_disparity_search_offset orbbec_camera_msgs/srv/SetInt32 '{data: 0}'
     ```

@@ -8360,6 +8360,23 @@ void OBCameraNode::saveImageToFile(const stream_index_pair &stream_index, const 
       if (!depth_preview.empty()) {
         png_image = std::move(depth_preview);
       }
+    } else if ((stream_index == INFRA0 || stream_index == INFRA1 || stream_index == INFRA2) &&
+               png_image.type() == CV_16UC1 && frame) {
+      // Scale only the PNG preview. Keep the same brightness scale across frames.
+      try {
+        const auto bits = frame->as<ob::VideoFrame>()->getPixelAvailableBitSize();
+        if (bits >= 8 && bits <= 16) {
+          cv::Mat ir_preview;
+          png_image.convertTo(ir_preview, CV_8UC1, 255.0 / ((1u << bits) - 1));
+          png_image = std::move(ir_preview);
+        } else {
+          RCLCPP_WARN_STREAM(logger_, "Invalid IR bit depth " << static_cast<int>(bits)
+                                                              << ", saving original PNG");
+        }
+      } catch (const std::exception &e) {
+        RCLCPP_WARN_STREAM(logger_,
+                           "Failed to create IR preview, saving original PNG: " << e.what());
+      }
     }
     if (png_image.empty()) {
       RCLCPP_ERROR_STREAM(logger_, "Failed to save PNG image: image is empty");

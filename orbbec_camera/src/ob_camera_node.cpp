@@ -1075,6 +1075,51 @@ void OBCameraNode::setupPhysisDepth() {
   }
 }
 
+OBPropertyID OBCameraNode::autoExposureProperty(OBStreamType stream) {
+  switch (stream) {
+    case OB_STREAM_IR_LEFT:
+    case OB_STREAM_IR_RIGHT:
+    case OB_STREAM_IR:
+      return OB_PROP_IR_AUTO_EXPOSURE_BOOL;
+    case OB_STREAM_DEPTH:
+      return OB_PROP_DEPTH_AUTO_EXPOSURE_BOOL;
+    case OB_STREAM_COLOR:
+    case OB_STREAM_COLOR_LEFT:
+    case OB_STREAM_COLOR_RIGHT:
+      return OB_PROP_COLOR_AUTO_EXPOSURE_BOOL;
+    default:
+      throw std::invalid_argument("NOT a video stream");
+  }
+}
+
+bool OBCameraNode::isAutoExposureEnabled(OBStreamType stream, std::string *reason) const {
+  std::string message;
+  try {
+    const auto property = autoExposureProperty(stream);
+    if (device_->isPropertySupported(property, OB_PERMISSION_READ)) {
+      if (!device_->getBoolProperty(property)) {
+        return false;
+      }
+      message = "Disable auto exposure before setting manual exposure or gain";
+    } else if (device_->isPropertySupported(property, OB_PERMISSION_WRITE)) {
+      message = "Cannot verify auto exposure state on a write-only property";
+    } else {
+      return false;
+    }
+  } catch (const ob::Error &e) {
+    message = "Failed to read auto exposure: " + orbbec_camera::formatObErrorWithStatus(e);
+  } catch (const std::exception &e) {
+    message = std::string("Failed to read auto exposure: ") + e.what();
+  }
+
+  // Treat an unknown AE state as enabled to avoid unintended manual writes.
+  RCLCPP_WARN_STREAM(logger_, magic_enum::enum_name(stream) << ": " << message);
+  if (reason) {
+    *reason = message;
+  }
+  return true;
+}
+
 void OBCameraNode::setupDevices() {
   if (is_playback_device_ && (!depth_work_mode_.empty() || !device_preset_.empty())) {
     RCLCPP_INFO_STREAM(logger_, "Skip device preset selection during bag playback");
@@ -1634,31 +1679,6 @@ void OBCameraNode::setupDevices() {
       RCLCPP_WARN_STREAM(logger_, "Failed to set color preset: " << e.what());
     }
   }
-  if (color_exposure_ != -1 &&
-      device_->isPropertySupported(OB_PROP_COLOR_EXPOSURE_INT, OB_PERMISSION_WRITE)) {
-    auto range = device_->getIntPropertyRange(OB_PROP_COLOR_EXPOSURE_INT);
-    if (color_exposure_ < range.min || color_exposure_ > range.max) {
-      RCLCPP_ERROR(logger_, "color exposure value is out of range[%d,%d], please check the value",
-                   range.min, range.max);
-    } else {
-      TRY_TO_SET_PROPERTY(setIntProperty, OB_PROP_COLOR_EXPOSURE_INT, color_exposure_);
-      TRY_EXECUTE_BLOCK(RCLCPP_INFO_STREAM(
-          logger_,
-          "Current color exposure: " << device_->getIntProperty(OB_PROP_COLOR_EXPOSURE_INT)));
-    }
-  }
-  if (color_gain_ != -1 &&
-      device_->isPropertySupported(OB_PROP_COLOR_GAIN_INT, OB_PERMISSION_WRITE)) {
-    auto range = device_->getIntPropertyRange(OB_PROP_COLOR_GAIN_INT);
-    if (color_gain_ < range.min || color_gain_ > range.max) {
-      RCLCPP_ERROR(logger_, "color gain value is out of range[%d,%d], please check the value",
-                   range.min, range.max);
-    } else {
-      TRY_TO_SET_PROPERTY(setIntProperty, OB_PROP_COLOR_GAIN_INT, color_gain_);
-      TRY_EXECUTE_BLOCK(RCLCPP_INFO_STREAM(
-          logger_, "Current color gain: " << device_->getIntProperty(OB_PROP_COLOR_GAIN_INT)));
-    }
-  }
   if (color_mjpeg_quality_ != -1 &&
       (format_[COLOR] == OB_FORMAT_UNKNOWN || format_[COLOR] == OB_FORMAT_MJPG ||
        format_[COLOR] == OB_FORMAT_MJPEG)) {
@@ -1893,31 +1913,6 @@ void OBCameraNode::setupDevices() {
       });
     }
   }
-  if (depth_exposure_ != -1 &&
-      device_->isPropertySupported(OB_PROP_DEPTH_EXPOSURE_INT, OB_PERMISSION_WRITE)) {
-    auto range = device_->getIntPropertyRange(OB_PROP_DEPTH_EXPOSURE_INT);
-    if (depth_exposure_ < range.min || depth_exposure_ > range.max) {
-      RCLCPP_ERROR(logger_, "depth exposure value is out of range[%d,%d], please check the value",
-                   range.min, range.max);
-    } else {
-      TRY_TO_SET_PROPERTY(setIntProperty, OB_PROP_DEPTH_EXPOSURE_INT, depth_exposure_);
-      TRY_EXECUTE_BLOCK(RCLCPP_INFO_STREAM(
-          logger_,
-          "Current depth exposure: " << device_->getIntProperty(OB_PROP_DEPTH_EXPOSURE_INT)));
-    }
-  }
-  if (depth_gain_ != -1 &&
-      device_->isPropertySupported(OB_PROP_DEPTH_GAIN_INT, OB_PERMISSION_WRITE)) {
-    auto range = device_->getIntPropertyRange(OB_PROP_DEPTH_GAIN_INT);
-    if (depth_gain_ < range.min || depth_gain_ > range.max) {
-      RCLCPP_ERROR(logger_, "depth gain value is out of range[%d,%d], please check the value",
-                   range.min, range.max);
-    } else {
-      TRY_TO_SET_PROPERTY(setIntProperty, OB_PROP_DEPTH_GAIN_INT, depth_gain_);
-      TRY_EXECUTE_BLOCK(RCLCPP_INFO_STREAM(
-          logger_, "Current depth gain: " << device_->getIntProperty(OB_PROP_DEPTH_GAIN_INT)));
-    }
-  }
   if (should_apply_launch_config("enable_depth_auto_exposure_priority") &&
       sensors_.find(DEPTH) != sensors_.end() &&
       device_->isPropertySupported(OB_PROP_DEPTH_AUTO_EXPOSURE_PRIORITY_INT, OB_PERMISSION_WRITE)) {
@@ -1936,6 +1931,63 @@ void OBCameraNode::setupDevices() {
         logger_, "Current IR auto exposure: "
                      << (device_->getBoolProperty(OB_PROP_IR_AUTO_EXPOSURE_BOOL) ? "ON" : "OFF")));
   }
+
+  // Apply both AE switches first. Some devices share one control across streams.
+  if (color_exposure_ != -1 &&
+      device_->isPropertySupported(OB_PROP_COLOR_EXPOSURE_INT, OB_PERMISSION_WRITE) &&
+      !isAutoExposureEnabled(OB_STREAM_COLOR)) {
+    auto range = device_->getIntPropertyRange(OB_PROP_COLOR_EXPOSURE_INT);
+    if (color_exposure_ < range.min || color_exposure_ > range.max) {
+      RCLCPP_ERROR(logger_, "color exposure value is out of range[%d,%d], please check the value",
+                   range.min, range.max);
+    } else {
+      TRY_TO_SET_PROPERTY(setIntProperty, OB_PROP_COLOR_EXPOSURE_INT, color_exposure_);
+      TRY_EXECUTE_BLOCK(RCLCPP_INFO_STREAM(
+          logger_,
+          "Current color exposure: " << device_->getIntProperty(OB_PROP_COLOR_EXPOSURE_INT)));
+    }
+  }
+  if (color_gain_ != -1 &&
+      device_->isPropertySupported(OB_PROP_COLOR_GAIN_INT, OB_PERMISSION_WRITE) &&
+      !isAutoExposureEnabled(OB_STREAM_COLOR)) {
+    auto range = device_->getIntPropertyRange(OB_PROP_COLOR_GAIN_INT);
+    if (color_gain_ < range.min || color_gain_ > range.max) {
+      RCLCPP_ERROR(logger_, "color gain value is out of range[%d,%d], please check the value",
+                   range.min, range.max);
+    } else {
+      TRY_TO_SET_PROPERTY(setIntProperty, OB_PROP_COLOR_GAIN_INT, color_gain_);
+      TRY_EXECUTE_BLOCK(RCLCPP_INFO_STREAM(
+          logger_, "Current color gain: " << device_->getIntProperty(OB_PROP_COLOR_GAIN_INT)));
+    }
+  }
+  if (depth_exposure_ != -1 &&
+      device_->isPropertySupported(OB_PROP_DEPTH_EXPOSURE_INT, OB_PERMISSION_WRITE) &&
+      !isAutoExposureEnabled(OB_STREAM_DEPTH)) {
+    auto range = device_->getIntPropertyRange(OB_PROP_DEPTH_EXPOSURE_INT);
+    if (depth_exposure_ < range.min || depth_exposure_ > range.max) {
+      RCLCPP_ERROR(logger_, "depth exposure value is out of range[%d,%d], please check the value",
+                   range.min, range.max);
+    } else {
+      TRY_TO_SET_PROPERTY(setIntProperty, OB_PROP_DEPTH_EXPOSURE_INT, depth_exposure_);
+      TRY_EXECUTE_BLOCK(RCLCPP_INFO_STREAM(
+          logger_,
+          "Current depth exposure: " << device_->getIntProperty(OB_PROP_DEPTH_EXPOSURE_INT)));
+    }
+  }
+  if (depth_gain_ != -1 &&
+      device_->isPropertySupported(OB_PROP_DEPTH_GAIN_INT, OB_PERMISSION_WRITE) &&
+      !isAutoExposureEnabled(OB_STREAM_DEPTH)) {
+    auto range = device_->getIntPropertyRange(OB_PROP_DEPTH_GAIN_INT);
+    if (depth_gain_ < range.min || depth_gain_ > range.max) {
+      RCLCPP_ERROR(logger_, "depth gain value is out of range[%d,%d], please check the value",
+                   range.min, range.max);
+    } else {
+      TRY_TO_SET_PROPERTY(setIntProperty, OB_PROP_DEPTH_GAIN_INT, depth_gain_);
+      TRY_EXECUTE_BLOCK(RCLCPP_INFO_STREAM(
+          logger_, "Current depth gain: " << device_->getIntProperty(OB_PROP_DEPTH_GAIN_INT)));
+    }
+  }
+
   if (mean_intensity_set_point_ != -1 &&
       device_->isPropertySupported(OB_PROP_IR_BRIGHTNESS_INT, OB_PERMISSION_WRITE)) {
     auto range = device_->getIntPropertyRange(OB_PROP_IR_BRIGHTNESS_INT);
@@ -1979,7 +2031,8 @@ void OBCameraNode::setupDevices() {
     }
   }
   if (ir_exposure_ != -1 &&
-      device_->isPropertySupported(OB_PROP_IR_EXPOSURE_INT, OB_PERMISSION_WRITE)) {
+      device_->isPropertySupported(OB_PROP_IR_EXPOSURE_INT, OB_PERMISSION_WRITE) &&
+      !isAutoExposureEnabled(OB_STREAM_IR)) {
     auto range = device_->getIntPropertyRange(OB_PROP_IR_EXPOSURE_INT);
     if (ir_exposure_ < range.min || ir_exposure_ > range.max) {
       RCLCPP_ERROR(logger_, "ir exposure value is out of range[%d,%d], please check the value",
@@ -1990,7 +2043,8 @@ void OBCameraNode::setupDevices() {
           logger_, "Current IR exposure: " << device_->getIntProperty(OB_PROP_IR_EXPOSURE_INT)));
     }
   }
-  if (ir_gain_ != -1 && device_->isPropertySupported(OB_PROP_IR_GAIN_INT, OB_PERMISSION_WRITE)) {
+  if (ir_gain_ != -1 && device_->isPropertySupported(OB_PROP_IR_GAIN_INT, OB_PERMISSION_WRITE) &&
+      !isAutoExposureEnabled(OB_STREAM_IR)) {
     auto range = device_->getIntPropertyRange(OB_PROP_IR_GAIN_INT);
     if (ir_gain_ < range.min || ir_gain_ > range.max) {
       RCLCPP_ERROR(logger_, "ir gain value is out of range[%d,%d], please check the value",

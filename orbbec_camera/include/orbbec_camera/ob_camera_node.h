@@ -278,6 +278,8 @@ class OBCameraNode {
   };
 
   void setupDevices();
+  static OBPropertyID autoExposureProperty(OBStreamType stream);
+  bool isAutoExposureEnabled(OBStreamType stream, std::string* reason = nullptr) const;
 
   void setupPhysisDepth();
 

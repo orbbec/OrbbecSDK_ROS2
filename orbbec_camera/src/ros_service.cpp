@@ -1019,8 +1019,13 @@ void OBCameraNode::getStreamsEnableCallback(
 void OBCameraNode::setExposureCallback(const std::shared_ptr<SetInt32::Request>& request,
                                        std::shared_ptr<SetInt32::Response>& response,
                                        const stream_index_pair& stream_index) {
+  std::lock_guard<decltype(device_lock_)> lock(device_lock_);
   auto stream = stream_index.first;
   try {
+    if (isAutoExposureEnabled(stream, &response->message)) {
+      response->success = false;
+      return;
+    }
     switch (stream) {
       case OB_STREAM_IR_LEFT:
       case OB_STREAM_IR_RIGHT:
@@ -1096,9 +1101,14 @@ void OBCameraNode::getGainCallback(const std::shared_ptr<GetInt32::Request>& req
 void OBCameraNode::setGainCallback(const std::shared_ptr<SetInt32 ::Request>& request,
                                    std::shared_ptr<SetInt32::Response>& response,
                                    const stream_index_pair& stream_index) {
+  std::lock_guard<decltype(device_lock_)> lock(device_lock_);
   auto stream = stream_index.first;
   OBPropertyID prop_id = OB_PROP_IR_GAIN_INT;
   try {
+    if (isAutoExposureEnabled(stream, &response->message)) {
+      response->success = false;
+      return;
+    }
     switch (stream) {
       case OB_STREAM_IR_LEFT:
       case OB_STREAM_IR_RIGHT:
@@ -1498,29 +1508,10 @@ void OBCameraNode::setAutoExposureCallback(
     const std::shared_ptr<std_srvs::srv::SetBool::Request>& request,
     std::shared_ptr<std_srvs::srv::SetBool::Response>& response,
     const stream_index_pair& stream_index) {
+  std::lock_guard<decltype(device_lock_)> lock(device_lock_);
   auto stream = stream_index.first;
-  OBPropertyID prop_id = OB_PROP_IR_AUTO_EXPOSURE_BOOL;
   try {
-    switch (stream) {
-      case OB_STREAM_IR_LEFT:
-      case OB_STREAM_IR_RIGHT:
-      case OB_STREAM_IR:
-        prop_id = OB_PROP_IR_AUTO_EXPOSURE_BOOL;
-        break;
-      case OB_STREAM_DEPTH:
-        prop_id = OB_PROP_DEPTH_AUTO_EXPOSURE_BOOL;
-        break;
-      case OB_STREAM_COLOR:
-      case OB_STREAM_COLOR_LEFT:
-      case OB_STREAM_COLOR_RIGHT:
-        prop_id = OB_PROP_COLOR_AUTO_EXPOSURE_BOOL;
-        break;
-      default:
-        RCLCPP_ERROR(logger_, "%s NOT a video stream", __FUNCTION__);
-        response->success = false;
-        response->message = "NOT a video stream";
-        return;
-    }
+    const auto prop_id = autoExposureProperty(stream);
     auto range = device_->getIntPropertyRange(prop_id);
     if (request->data < range.min || request->data > range.max) {
       response->success = false;

@@ -19,14 +19,17 @@
 #include <nlohmann/json.hpp>
 
 #include <chrono>
+#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <queue>
 #include <rclcpp/rclcpp.hpp>
 #include <string>
 #include <stdexcept>
+#include <thread>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -331,6 +334,10 @@ class OBCameraNode {
 
   void stopColorFrameThreads();
 
+  void startPointCloudThread();
+
+  void stopPointCloudThread();
+
   void setupImageBuffers();
 
   void updateImageConfig(const stream_index_pair& stream_index);
@@ -349,6 +356,8 @@ class OBCameraNode {
   rmw_qos_profile_t getImageQosProfile(const stream_index_pair& stream_index) const;
 
   void setupPipelineConfig();
+
+  void startImagePipeline();
 
   void setupDiagnosticUpdater();
 
@@ -609,10 +618,20 @@ class OBCameraNode {
   void setIRLongExposureCallback(const std::shared_ptr<std_srvs::srv::SetBool::Request>& request,
                                  std::shared_ptr<std_srvs::srv::SetBool::Response>& response);
 
-  void publishPointCloud(const std::shared_ptr<ob::FrameSet>& frame_set, int decimation_factor);
+  struct PointCloudJob {
+    std::shared_ptr<ob::FrameSet> frame_set;
+    int decimation_factor;
+    bool publish_depth;
+    bool publish_color;
+  };
 
-  void publishDepthPointCloud(const std::shared_ptr<ob::FrameSet>& frame_set,
-                              int decimation_factor);
+  void enqueuePointCloudFrame(const std::shared_ptr<ob::FrameSet>& frame_set);
+
+  void onNewPointCloudFrameCallback();
+
+  void publishPointCloud(const PointCloudJob& job);
+
+  void publishDepthPointCloud(const PointCloudJob& job);
 
   void publishColoredPointCloud(const std::shared_ptr<ob::FrameSet>& frame_set,
                                 int decimation_factor);
@@ -999,7 +1018,6 @@ class OBCameraNode {
   struct QueuedColorFrame {
     std::shared_ptr<ob::FrameSet> frame_set;
     std::chrono::steady_clock::time_point enqueue_time;
-    int point_cloud_decimation;
   };
   struct ColorQueueStats {
     size_t max_queue_size = 0;
@@ -1018,7 +1036,7 @@ class OBCameraNode {
   void enqueueColorFrame(ColorFrameQueue& queue, std::mutex& mutex,
                          std::condition_variable& condition_variable, ColorQueueStats& stats,
                          int capacity_frames, const std::shared_ptr<ob::FrameSet>& frame_set,
-                         int point_cloud_decimation, const char* queue_name);
+                         const char* queue_name);
   ColorQueueStatsSnapshot getColorQueueStats(ColorFrameQueue& queue, std::mutex& mutex,
                                              ColorQueueStats& stats, int capacity_frames,
                                              bool reset);
@@ -1046,6 +1064,14 @@ class OBCameraNode {
   std::shared_ptr<std::thread> rightColorFrameThread_ = nullptr;
   std::mutex right_color_frame_queue_lock_;
   std::condition_variable right_color_frame_queue_cv_;
+
+  // For point clouds, keep only the newest waiting frameset.
+  PointCloudJob pending_point_cloud_job_{};
+  uint64_t point_cloud_queue_overflow_count_ = 0;
+  std::thread point_cloud_thread_;
+  std::mutex point_cloud_queue_lock_;
+  std::condition_variable point_cloud_queue_cv_;
+  bool stop_point_cloud_thread_ = true;
 
   bool ordered_pc_ = false;
   bool enable_depth_scale_ = true;

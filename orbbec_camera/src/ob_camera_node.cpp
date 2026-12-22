@@ -6912,9 +6912,12 @@ void OBCameraNode::publishDepthPointCloud(const PointCloudJob &job) {
       return;
     }
   }
-  auto point_cloud_msg = std::make_unique<sensor_msgs::msg::PointCloud2>();
+  auto &point_cloud_msg = depth_cloud_msg_;
+  if (!point_cloud_msg) {
+    point_cloud_msg = std::make_unique<sensor_msgs::msg::PointCloud2>();
+    sensor_msgs::PointCloud2Modifier(*point_cloud_msg).setPointCloud2FieldsByString(1, "xyz");
+  }
   sensor_msgs::PointCloud2Modifier modifier(*point_cloud_msg);
-  modifier.setPointCloud2FieldsByString(1, "xyz");
   modifier.resize(point_size);
   point_cloud_msg->width = width;
   point_cloud_msg->height = height;
@@ -6939,20 +6942,18 @@ void OBCameraNode::publishDepthPointCloud(const PointCloudJob &job) {
     RCLCPP_WARN_THROTTLE(logger_, *node_->get_clock(), 5000, "No valid point in point cloud");
     return;
   }
+  point_cloud_msg->is_dense = !ordered_pc_;
   if (!ordered_pc_) {
-    point_cloud_msg->is_dense = true;
     modifier.resize(valid_count);
   }
-  auto frame_timestamp = getFrameTimestampUs(depth_frame);
-  auto timestamp = fromUsToROSTime(frame_timestamp);
-  std::string frame_id = depth_registration_ && align_target_stream_ == OB_STREAM_COLOR
-                             ? depth_aligned_frame_id_[DEPTH]
-                             : optical_frame_id_[DEPTH];
+  result_frame.reset();
+  point_cloud_msg->header.stamp = fromUsToROSTime(getFrameTimestampUs(depth_frame));
+  point_cloud_msg->header.frame_id = depth_registration_ && align_target_stream_ == OB_STREAM_COLOR
+                                         ? depth_aligned_frame_id_[DEPTH]
+                                         : optical_frame_id_[DEPTH];
   if (!cloud_frame_id_.empty()) {
-    frame_id = cloud_frame_id_;
+    point_cloud_msg->header.frame_id = cloud_frame_id_;
   }
-  point_cloud_msg->header.stamp = timestamp;
-  point_cloud_msg->header.frame_id = frame_id;
   if (save_point_cloud_.exchange(false)) {
     auto now = std::time(nullptr);
     std::tm local_time{};
@@ -6972,7 +6973,12 @@ void OBCameraNode::publishDepthPointCloud(const PointCloudJob &job) {
     }
   }
   recordStreamStatus("depth/points", point_cloud_msg->header.stamp);
-  depth_cloud_pub_->publish(std::move(point_cloud_msg));
+  if (use_intra_process_) {
+    depth_cloud_pub_->publish(std::move(point_cloud_msg));
+  } else {
+    // Inter-process publish consumes the message before returning; keep its capacity.
+    depth_cloud_pub_->publish(*point_cloud_msg);
+  }
 }
 
 void OBCameraNode::publishColoredPointCloud(const std::shared_ptr<ob::FrameSet> &frame_set,

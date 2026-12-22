@@ -7981,12 +7981,6 @@ bool OBCameraNode::decodeColorFrameToBuffer(const std::shared_ptr<ob::Frame> &fr
     has_subscriber = true;
   }
 
-  if (frame->getType() == OB_FRAME_COLOR && enable_colored_point_cloud_ &&
-      depth_registration_cloud_pub_ &&
-      depth_registration_cloud_pub_->get_subscription_count() > 0) {
-    has_subscriber = true;
-  }
-
   if (!has_subscriber) {
     return false;
   }

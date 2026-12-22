@@ -6908,7 +6908,7 @@ size_t projectDepthToXYZ(const uint16_t *depth, const OBXYTables &tables, float 
     if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z) || z <= 0.0f) {
       continue;
     }
-    const float xyz[4] = {x / 1000.0f, y / 1000.0f, z / 1000.0f, 0.0f};
+    const float xyz[4] = {x, y, z, 0.0f};
     if (used == data.size()) {
       // Grow only the valid prefix. Avoid clearing the entire invalid tail every frame.
       data.resize(std::min(pixels * sizeof(xyz), used + 4096 * sizeof(xyz)));
@@ -6932,7 +6932,7 @@ void OBCameraNode::publishDepthPointCloud(const PointCloudJob &job) {
     RCLCPP_ERROR_STREAM(logger_, "pipeline is null in publishDepthPointCloud");
     return;
   }
-  const float depth_scale = depth_frame->getValueScale();
+  const float depth_scale = depth_frame->getValueScale() / 1000.0f;
   auto &point_cloud_msg = depth_cloud_msg_;
   if (!point_cloud_msg) {
     point_cloud_msg = std::make_unique<sensor_msgs::msg::PointCloud2>();
@@ -6948,7 +6948,7 @@ void OBCameraNode::publishDepthPointCloud(const PointCloudJob &job) {
   if (direct) {
     point_size = static_cast<size_t>(depth_xy_tables_->width) * depth_xy_tables_->height;
   } else {
-    depth_point_cloud_filter_.setPositionDataScaled(depth_scale);
+    depth_point_cloud_filter_.setCoordinateDataScaled(depth_scale);
     depth_point_cloud_filter_.setCreatePointFormat(OB_FORMAT_POINT);
     depth_point_cloud_filter_.setDecimationFactor(job.decimation_factor);
     result_frame = depth_point_cloud_filter_.process(depth_frame);
@@ -6980,9 +6980,9 @@ void OBCameraNode::publishDepthPointCloud(const PointCloudJob &job) {
       bool valid_point = points[i].z > 0.0f && std::isfinite(points[i].x) &&
                          std::isfinite(points[i].y) && std::isfinite(points[i].z);
       if (valid_point || ordered_pc_) {
-        *iter_x = static_cast<float>(points[i].x / 1000.0);
-        *iter_y = static_cast<float>(points[i].y / 1000.0);
-        *iter_z = static_cast<float>(points[i].z / 1000.0);
+        *iter_x = points[i].x;
+        *iter_y = points[i].y;
+        *iter_z = points[i].z;
         ++iter_x, ++iter_y, ++iter_z;
         valid_count++;
       }
@@ -7084,8 +7084,8 @@ void OBCameraNode::publishColoredPointCloud(const std::shared_ptr<ob::FrameSet> 
   }
 
   color_point_cloud_filter_.setCameraParam(camera_params);
-  auto depth_scale = depth_frame->getValueScale();
-  color_point_cloud_filter_.setPositionDataScaled(depth_scale);
+  const float depth_scale = depth_frame->getValueScale() / 1000.0f;
+  color_point_cloud_filter_.setCoordinateDataScaled(depth_scale);
   color_point_cloud_filter_.setCreatePointFormat(OB_FORMAT_RGB_POINT);
   color_point_cloud_filter_.setDecimationFactor(decimation_factor);
   auto input = frame_set;
@@ -7148,9 +7148,9 @@ void OBCameraNode::publishColoredPointCloud(const std::shared_ptr<ob::FrameSet> 
     bool valid_point = point_cloud[i].z > 0.0f && std::isfinite(point_cloud[i].x) &&
                        std::isfinite(point_cloud[i].y) && std::isfinite(point_cloud[i].z);
     if (valid_point || ordered_pc_) {
-      *iter_x = static_cast<float>(point_cloud[i].x / 1000.0);
-      *iter_y = static_cast<float>(point_cloud[i].y / 1000.0);
-      *iter_z = static_cast<float>(point_cloud[i].z / 1000.0);
+      *iter_x = point_cloud[i].x;
+      *iter_y = point_cloud[i].y;
+      *iter_z = point_cloud[i].z;
       *iter_r = static_cast<uint8_t>(point_cloud[i].r);
       *iter_g = static_cast<uint8_t>(point_cloud[i].g);
       *iter_b = static_cast<uint8_t>(point_cloud[i].b);

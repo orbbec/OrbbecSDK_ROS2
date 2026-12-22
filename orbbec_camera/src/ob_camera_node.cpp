@@ -6647,10 +6647,6 @@ void OBCameraNode::syncSoftwareAlignment() {
       align_filter_ = std::make_unique<ob::Align>(align_target_stream_);
       RCLCPP_INFO_STREAM(logger_, "set align mode to " << align_mode_);
     }
-    if (pid_ == PHYSIS_257G_PID) {
-      // Both directions project depth points into the distorted left color image.
-      align_filter_->setConfigValue("TargetDistortion", true);
-    }
     if (align_target_stream_ != OB_STREAM_COLOR) {
       releaseGlobalImageTransportPublisher(*node_, "depth/image_unaligned");
       depth_unaligned_publisher_.reset();

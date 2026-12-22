@@ -633,6 +633,8 @@ class OBCameraNode {
 
   void publishDepthPointCloud(const PointCloudJob& job);
 
+  bool prepareDepthXYTables(const std::shared_ptr<ob::DepthFrame>& depth_frame);
+
   void publishColoredPointCloud(const std::shared_ptr<ob::FrameSet>& frame_set,
                                 int decimation_factor);
 
@@ -1158,10 +1160,9 @@ class OBCameraNode {
   uint8_t* rgb_point_cloud_buffer_ = nullptr;
   uint32_t rgb_point_cloud_buffer_size_ = 0;
   std::optional<OBXYTables> depth_xy_tables_;
-  float* depth_xy_table_data_ = nullptr;
-  uint32_t depth_xy_table_data_size_ = 0;
-  uint8_t* depth_point_cloud_buffer_ = nullptr;
-  uint32_t depth_point_cloud_buffer_size_ = 0;
+  std::vector<float> depth_xy_table_data_;
+  OBCameraIntrinsic depth_xy_intrinsic_{};
+  OBCameraDistortion depth_xy_distortion_{};
   sensor_msgs::msg::PointCloud2::UniquePtr depth_cloud_msg_;
   int min_depth_limit_ = 0;
   int max_depth_limit_ = 0;

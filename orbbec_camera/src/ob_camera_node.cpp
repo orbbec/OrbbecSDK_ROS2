@@ -6857,6 +6857,74 @@ cv::Mat OBCameraNode::colorizeDepthImage(const cv::Mat &depth_image,
   return colorized_rgb;
 }
 
+bool OBCameraNode::prepareDepthXYTables(const std::shared_ptr<ob::DepthFrame> &depth_frame) {
+  // Use the frame profile: software D2C may have changed both intrinsics and distortion.
+  const auto profile = depth_frame->getStreamProfile()->as<ob::VideoStreamProfile>();
+  const auto intrinsic = profile->getIntrinsic();
+  const auto distortion = profile->getDistortion();
+  if (intrinsic.width <= 0 || intrinsic.height <= 0 ||
+      static_cast<uint32_t>(intrinsic.width) != depth_frame->getWidth() ||
+      static_cast<uint32_t>(intrinsic.height) != depth_frame->getHeight()) {
+    return false;
+  }
+  const uint32_t pixels = static_cast<uint32_t>(intrinsic.width) * intrinsic.height;
+  if (depth_frame->dataSize() != pixels * sizeof(uint16_t)) {
+    return false;
+  }
+  if (depth_xy_tables_ && std::memcmp(&intrinsic, &depth_xy_intrinsic_, sizeof(intrinsic)) == 0 &&
+      std::memcmp(&distortion, &depth_xy_distortion_, sizeof(distortion)) == 0) {
+    return true;
+  }
+
+  OBCalibrationParam calibration{};
+  calibration.intrinsics[OB_SENSOR_DEPTH] = intrinsic;
+  calibration.distortion[OB_SENSOR_DEPTH] = distortion;
+  // The SDK returns pointers into our storage. Invalidate them before resizing it.
+  depth_xy_tables_.reset();
+  uint32_t size = pixels * 2;
+  depth_xy_table_data_.resize(size);
+  OBXYTables tables{};
+  if (!ob::CoordinateTransformHelper::transformationInitXYTables(
+          calibration, OB_SENSOR_DEPTH, depth_xy_table_data_.data(), &size, &tables)) {
+    return false;
+  }
+  depth_xy_intrinsic_ = intrinsic;
+  depth_xy_distortion_ = distortion;
+  depth_xy_tables_ = tables;
+  return true;
+}
+
+namespace {
+
+size_t projectDepthToXYZ(const uint16_t *depth, const OBXYTables &tables, float scale,
+                         std::vector<uint8_t> &data) {
+  const size_t pixels = static_cast<size_t>(tables.width) * tables.height;
+  size_t used = 0;
+  for (size_t i = 0; i < pixels; ++i) {
+    const uint16_t raw = depth[i];
+    if (raw == 0 || raw == UINT16_MAX) {
+      continue;
+    }
+    // Preserve the SDK's operation order and the 16-byte ROS "xyz" layout.
+    const float x = tables.xTable[i] * raw * scale;
+    const float y = tables.yTable[i] * raw * scale;
+    const float z = raw * scale;
+    if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z) || z <= 0.0f) {
+      continue;
+    }
+    const float xyz[4] = {x / 1000.0f, y / 1000.0f, z / 1000.0f, 0.0f};
+    if (used == data.size()) {
+      // Grow only the valid prefix. Avoid clearing the entire invalid tail every frame.
+      data.resize(std::min(pixels * sizeof(xyz), used + 4096 * sizeof(xyz)));
+    }
+    std::memcpy(data.data() + used, xyz, sizeof(xyz));
+    used += sizeof(xyz);
+  }
+  return used / (4 * sizeof(float));
+}
+
+}  // namespace
+
 void OBCameraNode::publishDepthPointCloud(const PointCloudJob &job) {
   std::lock_guard<decltype(point_cloud_mutex_)> point_cloud_msg_lock(point_cloud_mutex_);
   auto depth_frame = job.frame_set->depthFrame();
@@ -6868,74 +6936,60 @@ void OBCameraNode::publishDepthPointCloud(const PointCloudJob &job) {
     RCLCPP_ERROR_STREAM(logger_, "pipeline is null in publishDepthPointCloud");
     return;
   }
-  auto camera_params = pipeline_->getCameraParam();
-  if (!device_) {
-    RCLCPP_ERROR_STREAM(logger_, "device is null in publishDepthPointCloud");
-    return;
-  }
-  auto device_info = device_->getDeviceInfo();
-  if (!device_info || !device_info.get()) {
-    RCLCPP_ERROR_STREAM(logger_, "device_info is null in publishDepthPointCloud");
-    return;
-  }
-  if (depth_registration_ || pid_ == DABAI_MAX_PID) {
-    camera_params.depthIntrinsic = camera_params.rgbIntrinsic;
-  }
-  depth_point_cloud_filter_.setCameraParam(camera_params);
-  float depth_scale = depth_frame->getValueScale();
-  depth_point_cloud_filter_.setPositionDataScaled(depth_scale);
-  depth_point_cloud_filter_.setCreatePointFormat(OB_FORMAT_POINT);
-  depth_point_cloud_filter_.setDecimationFactor(job.decimation_factor);
-  auto result_frame = depth_point_cloud_filter_.process(depth_frame);
-  if (!result_frame) {
-    RCLCPP_ERROR_STREAM(logger_, "Failed to process depth frame");
-    return;
-  }
-  auto point_size = result_frame->dataSize() / sizeof(OBPoint);
-  if (point_size == 0) {
-    RCLCPP_WARN_THROTTLE(logger_, *node_->get_clock(), 5000, "No points in SDK depth point cloud");
-    return;
-  }
-  auto *points = static_cast<OBPoint *>(result_frame->data());
-  auto width = static_cast<uint32_t>(point_size);
-  uint32_t height = 1;
-  if (ordered_pc_) {
-    // The SDK pads decimated point clouds to multiples of four.
-    const auto points_frame = result_frame->as<ob::PointsFrame>();
-    width = points_frame->getWidth();
-    height = points_frame->getHeight();
-    if (static_cast<size_t>(width) * height != point_size) {
-      RCLCPP_ERROR_STREAM_THROTTLE(logger_, *node_->get_clock(), 5000,
-                                   "SDK depth point cloud dimensions "
-                                       << width << " x " << height << " do not match point count "
-                                       << point_size);
-      return;
-    }
-  }
+  const float depth_scale = depth_frame->getValueScale();
   auto &point_cloud_msg = depth_cloud_msg_;
   if (!point_cloud_msg) {
     point_cloud_msg = std::make_unique<sensor_msgs::msg::PointCloud2>();
     sensor_msgs::PointCloud2Modifier(*point_cloud_msg).setPointCloud2FieldsByString(1, "xyz");
   }
   sensor_msgs::PointCloud2Modifier modifier(*point_cloud_msg);
-  modifier.resize(point_size);
-  point_cloud_msg->width = width;
-  point_cloud_msg->height = height;
-  point_cloud_msg->row_step = point_cloud_msg->width * point_cloud_msg->point_step;
-  sensor_msgs::PointCloud2Iterator<float> iter_x(*point_cloud_msg, "x");
-  sensor_msgs::PointCloud2Iterator<float> iter_y(*point_cloud_msg, "y");
-  sensor_msgs::PointCloud2Iterator<float> iter_z(*point_cloud_msg, "z");
+  const bool direct = !ordered_pc_ && job.decimation_factor == 1 &&
+                      depth_frame->getFormat() == OB_FORMAT_Y16 && depth_scale > 0.0f &&
+                      point_cloud_msg->point_step == 4 * sizeof(float) &&
+                      prepareDepthXYTables(depth_frame);
+  std::shared_ptr<ob::Frame> result_frame;
+  size_t point_size = 0;
+  if (direct) {
+    point_size = static_cast<size_t>(depth_xy_tables_->width) * depth_xy_tables_->height;
+  } else {
+    depth_point_cloud_filter_.setPositionDataScaled(depth_scale);
+    depth_point_cloud_filter_.setCreatePointFormat(OB_FORMAT_POINT);
+    depth_point_cloud_filter_.setDecimationFactor(job.decimation_factor);
+    result_frame = depth_point_cloud_filter_.process(depth_frame);
+    if (!result_frame) {
+      RCLCPP_ERROR_STREAM(logger_, "Failed to process depth frame");
+      return;
+    }
+    point_size = result_frame->dataSize() / sizeof(OBPoint);
+  }
+  if (point_size == 0) {
+    RCLCPP_WARN_THROTTLE(logger_, *node_->get_clock(), 5000, "No points in SDK depth point cloud");
+    return;
+  }
+  if (direct) {
+    modifier.reserve(point_size);
+  } else {
+    modifier.resize(point_size);
+  }
   size_t valid_count = 0;
-  for (size_t i = 0; i < point_size; i++) {
-    // Distance limits are handled by depth filters; only reject invalid points here.
-    bool valid_point = points[i].z > 0.0f && std::isfinite(points[i].x) &&
-                       std::isfinite(points[i].y) && std::isfinite(points[i].z);
-    if (valid_point || ordered_pc_) {
-      *iter_x = static_cast<float>(points[i].x / 1000.0);
-      *iter_y = static_cast<float>(points[i].y / 1000.0);
-      *iter_z = static_cast<float>(points[i].z / 1000.0);
-      ++iter_x, ++iter_y, ++iter_z;
-      valid_count++;
+  if (direct) {
+    valid_count = projectDepthToXYZ(static_cast<const uint16_t *>(depth_frame->data()),
+                                    *depth_xy_tables_, depth_scale, point_cloud_msg->data);
+  } else {
+    const auto *points = static_cast<const OBPoint *>(result_frame->data());
+    sensor_msgs::PointCloud2Iterator<float> iter_x(*point_cloud_msg, "x");
+    sensor_msgs::PointCloud2Iterator<float> iter_y(*point_cloud_msg, "y");
+    sensor_msgs::PointCloud2Iterator<float> iter_z(*point_cloud_msg, "z");
+    for (size_t i = 0; i < point_size; i++) {
+      bool valid_point = points[i].z > 0.0f && std::isfinite(points[i].x) &&
+                         std::isfinite(points[i].y) && std::isfinite(points[i].z);
+      if (valid_point || ordered_pc_) {
+        *iter_x = static_cast<float>(points[i].x / 1000.0);
+        *iter_y = static_cast<float>(points[i].y / 1000.0);
+        *iter_z = static_cast<float>(points[i].z / 1000.0);
+        ++iter_x, ++iter_y, ++iter_z;
+        valid_count++;
+      }
     }
   }
   if (valid_count == 0) {
@@ -6943,7 +6997,18 @@ void OBCameraNode::publishDepthPointCloud(const PointCloudJob &job) {
     return;
   }
   point_cloud_msg->is_dense = !ordered_pc_;
-  if (!ordered_pc_) {
+  if (ordered_pc_) {
+    const auto points_frame = result_frame->as<ob::PointsFrame>();
+    point_cloud_msg->width = points_frame->getWidth();
+    point_cloud_msg->height = points_frame->getHeight();
+    if (static_cast<size_t>(point_cloud_msg->width) * point_cloud_msg->height != point_size) {
+      RCLCPP_ERROR_STREAM_THROTTLE(logger_, *node_->get_clock(), 5000,
+                                   "SDK depth point cloud dimensions do not match point count");
+      return;
+    }
+    point_cloud_msg->row_step = point_cloud_msg->width * point_cloud_msg->point_step;
+  } else {
+    point_cloud_msg->height = 1;
     modifier.resize(valid_count);
   }
   result_frame.reset();

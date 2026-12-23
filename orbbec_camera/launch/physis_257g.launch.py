@@ -43,8 +43,6 @@ def load_launch_values(context, args):
             if key in values:
                 values[key] = value
     values['sync_mode'] = str(values['sync_mode']).upper()
-    if not 1 <= int(str(values['point_cloud_decimation_filter_factor'])) <= 8:
-        raise ValueError('point_cloud_decimation_filter_factor must be between 1 and 8')
     return values
 
 
@@ -117,7 +115,7 @@ def generate_launch_description():
         DeclareLaunchArgument('connection_delay', default_value='100'),
         DeclareLaunchArgument('publish_tf', default_value='true'),
         DeclareLaunchArgument('tf_publish_rate', default_value='0.0'),
-        DeclareLaunchArgument('diagnostic_period', default_value='0.0'),
+        DeclareLaunchArgument('diagnostic_period', default_value='1.0'),
         DeclareLaunchArgument('enable_frame_drop_log', default_value='false'),
         DeclareLaunchArgument('frame_timestamp_csv_file', default_value=''),
         # Flat YAML launch configuration; YAML values take precedence
@@ -237,7 +235,7 @@ def generate_launch_description():
         DeclareLaunchArgument('temporal_filter_weight', default_value='-1.0'),
         DeclareLaunchArgument('enable_hole_filling_filter', default_value='false'),
         DeclareLaunchArgument('hole_filling_filter_mode', default_value=''),
-        DeclareLaunchArgument('enable_point_cloud', default_value='false'),
+        DeclareLaunchArgument('enable_point_cloud', default_value='true'),
         DeclareLaunchArgument('enable_colored_point_cloud', default_value='false',
                               description='Publish XYZRGB using aligned left color and depth.'),
         DeclareLaunchArgument('point_cloud_qos', default_value='default'),

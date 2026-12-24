@@ -5,9 +5,16 @@
     {
       "slug": "Latest",
       "label": "Latest",
-      "ref": "Document",
+      "ref": "refs/tags/docs/v2.10.11",
       "published": true,
       "is_latest": true
+    },
+    {
+      "slug": "v2.10.7",
+      "label": "v2.10.7",
+      "ref": "refs/tags/docs/v2.10.7",
+      "published": true,
+      "is_latest": false
     },
     {
       "slug": "v2.10.6",

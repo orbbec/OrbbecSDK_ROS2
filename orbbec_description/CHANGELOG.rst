@@ -5,7 +5,7 @@ Changelog for package orbbec_description
 Forthcoming
 -----------
 
-2.10.11 (2026-12-23)
+2.10.11 (2026-12-24)
 --------------------
 * Update package version to 2.10.11.
 

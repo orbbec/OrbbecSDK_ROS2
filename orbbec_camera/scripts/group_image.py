@@ -1,6 +1,7 @@
 import os
 import shutil
 import re
+from bisect import bisect_left
 from collections import defaultdict
 
 image_directory = "/home/orbbec/image/"
@@ -81,27 +82,28 @@ def group_images_by_time(all_images):
     ]
     reference_images.sort(key=lambda x: int(x[time_domain]))
 
+    # Keep the first image for each timestamp, matching the original strict
+    # comparison. The input position also breaks ties across two timestamps.
+    indexes = []
+    for serial_no, images in all_images.items():
+        streams = {"color": {}, "depth": {}}
+        for position, image in enumerate(images):
+            stream = image["stream_name"]
+            if serial_no == reference_serial_no and stream == "color":
+                continue
+            streams[stream].setdefault(image[time_domain], (position, image))
+        for entries in streams.values():
+            if entries:
+                indexes.append((sorted(entries), entries))
+
     for index, ref_image in enumerate(reference_images):
         image_group = [ref_image]
-
-        for serial_no, images_list in all_images.items():
-            min_diffs = {name: float("inf") for name in ["color", "depth"]}
-            min_images = {name: None for name in ["color", "depth"]}
-
-            for image in images_list:
-                if serial_no == reference_serial_no and image["stream_name"] == "color":
-                    continue
-
-                time_diff = float(abs(image[time_domain] - ref_image[time_domain]))
-                stream_name = image["stream_name"]
-
-                if time_diff < min_diffs[stream_name]:
-                    min_diffs[stream_name] = time_diff
-                    min_images[stream_name] = image
-
-            for stream_name, min_image in min_images.items():
-                if min_image:
-                    image_group.append(min_image)
+        target = ref_image[time_domain]
+        for times, entries in indexes:
+            pos = bisect_left(times, target)
+            candidates = times[max(0, pos - 1):pos + 1]
+            closest = min(candidates, key=lambda t: (abs(t - target), entries[t][0]))
+            image_group.append(entries[closest][1])
 
         copy_images_to_grouped_directory(image_group, index, grouped_image_directory)
 

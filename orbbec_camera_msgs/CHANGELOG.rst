@@ -5,6 +5,10 @@ Changelog for package orbbec_camera_msgs
 Forthcoming
 -----------
 
+2.10.11 (2026-12-23)
+--------------------
+* Update package version to 2.10.11.
+
 2.10.7 (2026-11-10)
 -------------------
 * Update package version to 2.10.7.

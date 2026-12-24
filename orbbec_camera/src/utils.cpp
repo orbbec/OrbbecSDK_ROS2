@@ -405,6 +405,8 @@ OBFormat OBFormatFromString(const std::string &format) {
     return OB_FORMAT_RGBA;
   } else if (fixed_format == "BYR2") {
     return OB_FORMAT_BYR2;
+  } else if (fixed_format == "RW10" || fixed_format == "RAW10") {
+    return OB_FORMAT_RW10;
   } else if (fixed_format == "RW16") {
     return OB_FORMAT_RW16;
   } else if (fixed_format == "Y12C4") {
@@ -513,6 +515,8 @@ std::string OBFormatToString(const OBFormat &format) {
       return "RGBA";
     case OB_FORMAT_BYR2:
       return "BYR2";
+    case OB_FORMAT_RW10:
+      return "RW10";
     case OB_FORMAT_RW16:
       return "RW16";
     case OB_FORMAT_Y12C4:
@@ -741,8 +745,12 @@ OB_SAMPLE_RATE sampleRateFromString(std::string &sample_rate) {
     return OB_SAMPLE_RATE_100_HZ;
   } else if (sample_rate == "200hz") {
     return OB_SAMPLE_RATE_200_HZ;
+  } else if (sample_rate == "400hz") {
+    return OB_SAMPLE_RATE_400_HZ;
   } else if (sample_rate == "500hz") {
     return OB_SAMPLE_RATE_500_HZ;
+  } else if (sample_rate == "800hz") {
+    return OB_SAMPLE_RATE_800_HZ;
   } else if (sample_rate == "1khz" || sample_rate == "1000hz") {
     return OB_SAMPLE_RATE_1_KHZ;
   } else if (sample_rate == "2khz" || sample_rate == "2000hz") {
@@ -779,8 +787,12 @@ std::string sampleRateToString(const OB_SAMPLE_RATE &sample_rate) {
       return "100hz";
     case OB_SAMPLE_RATE_200_HZ:
       return "200hz";
+    case OB_SAMPLE_RATE_400_HZ:
+      return "400hz";
     case OB_SAMPLE_RATE_500_HZ:
       return "500hz";
+    case OB_SAMPLE_RATE_800_HZ:
+      return "800hz";
     case OB_SAMPLE_RATE_1_KHZ:
       return "1khz";
     case OB_SAMPLE_RATE_2_KHZ:

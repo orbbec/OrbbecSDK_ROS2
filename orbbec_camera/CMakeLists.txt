@@ -427,9 +427,15 @@ install(DIRECTORY config DESTINATION share/${PROJECT_NAME}/)
 install(DIRECTORY examples DESTINATION share/${PROJECT_NAME}/)
 install(DIRECTORY SDK/licenses/ DESTINATION share/${PROJECT_NAME}/SDK/licenses)
 install(DIRECTORY ${ORBBEC_INCLUDE_DIR} DESTINATION include)
-install(DIRECTORY ${ORBBEC_LIBS_DIR}/ DESTINATION lib/ FILES_MATCHING PATTERN "*.so*")
+install(DIRECTORY ${ORBBEC_LIBS_DIR}/ DESTINATION lib/ FILES_MATCHING
+    PATTERN "*.so*"
+    PATTERN "*.model"
+    PATTERN "stereo.key"
+)
 # Install extensions directory with explicit file copying to avoid symlink issues
 file(GLOB_RECURSE EXTENSION_FILES "${ORBBEC_LIBS_DIR}/extensions/*")
+# Keep the JetPack-specific stereo libraries and model data in their original directories.
+list(FILTER EXTENSION_FILES EXCLUDE REGEX "/extensions/stereolib/")
 if(EXTENSION_FILES)
     install(FILES ${EXTENSION_FILES} DESTINATION lib/extensions/)
 endif()

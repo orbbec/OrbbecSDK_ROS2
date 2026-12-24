@@ -5,6 +5,27 @@ Changelog for package orbbec_camera
 Forthcoming
 -----------
 
+2.10.11 (2026-12-23)
+--------------------
+**OrbbecSDK Version: v2.10.8**
+
+* Add support for Physis 157G and Physis 257G cameras.
+
+  - Both models support grayscale output from RAW10 frames, metadata publishing, GMSL hardware triggering, and SDK Bag recording and playback.
+  - Physis 257G supports stereo depth estimation with a configurable model, rectification mode, and confidence threshold. It can also publish raw disparity and confidence images.
+  - Physis 257G supports software D2C and C2D alignment, depth post-processing filters, and publishing both depth and colored point clouds.
+
+* Add support for DaBai DCW, DaBai DW, DaBai DW2, Gemini E, and Gemini E Lite cameras running UVC firmware.
+* Add the ``enable_temperature_compensation`` parameter for supported devices, including Physis 257G and Gemini 435Le.
+* Include confidence stream statistics in ``device_status`` and record confidence frame timestamps in CSV logs.
+* Improve depth and colored point cloud generation and publishing performance to reduce the impact on image publishing.
+* Reduce startup time when launching multiple cameras in parallel.
+* Improve OpenNI serial number matching, device reboot handling, and GMSL camera reconnection after firmware updates.
+* Fix buffer sizing for decimated point clouds and use the depth optical frame for colored point clouds in C2D mode.
+* Fix overly dark IR images saved as PNG files.
+* Fix other known issues and improve driver stability.
+* Remove the fixed distance limits of 20 mm to 10,000 mm for published point clouds. Use the depth threshold filter to restrict the range.
+
 2.10.7 (2026-11-10)
 -------------------
 * Fix empty depth ``/compressed`` data by defaulting to PNG compression.

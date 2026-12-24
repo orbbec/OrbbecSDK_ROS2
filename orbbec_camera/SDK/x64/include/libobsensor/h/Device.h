@@ -1064,6 +1064,48 @@ OB_EXPORT ob_camera_param ob_camera_param_list_get_param(ob_camera_param_list *p
  */
 OB_EXPORT void ob_delete_camera_param_list(ob_camera_param_list *param_list, ob_error **error);
 
+/**
+ * @brief Set the stereo model type.
+ *
+ * @param[in] device The device object.
+ * @param[in] model_type The stereo model type.
+ * @param[out] error Log error messages.
+ *
+ * @note Stop the stereo session before changing this setting. It takes effect on the next prepare.
+ */
+OB_EXPORT void ob_device_set_stereo_model(ob_device *device, OBStereoModelType model_type, ob_error **error);
+
+/**
+ * @brief Get the stereo model type.
+ *
+ * @param[in] device The device object.
+ * @param[out] error Log error messages.
+ *
+ * @return The stereo model type.
+ */
+OB_EXPORT OBStereoModelType ob_device_get_stereo_model_type(const ob_device *device, ob_error **error);
+
+/**
+ * @brief Set the stereo rectification mode.
+ *
+ * @param[in] device The device object.
+ * @param[in] rectify_mode The stereo rectification mode.
+ * @param[out] error Log error messages.
+ *
+ * @note Stop the stereo session before changing this setting. It takes effect on the next prepare.
+ */
+OB_EXPORT void ob_device_set_stereo_rectify_mode(ob_device *device, OBStereoRectifyMode rectify_mode, ob_error **error);
+
+/**
+ * @brief Get the stereo rectification mode.
+ *
+ * @param[in] device The device object.
+ * @param[out] error Log error messages.
+ *
+ * @return The stereo rectification mode.
+ */
+OB_EXPORT OBStereoRectifyMode ob_device_get_stereo_rectify_mode(const ob_device *device, ob_error **error);
+
 // The following interfaces are deprecated and are retained here for compatibility purposes.
 #define ob_device_list_device_count ob_device_list_get_count
 #define ob_device_list_get_extension_info ob_device_info_get_extension_info

@@ -47,7 +47,7 @@ def generate_launch_description():
     # Launch description
     ld = LaunchDescription([
             TimerAction(period=0.0, actions=[GroupAction([launch2_include])]),
-            TimerAction(period=2.0, actions=[GroupAction([launch1_include])]),
+            TimerAction(period=0.0, actions=[GroupAction([launch1_include])]),
     ])
 
     return ld

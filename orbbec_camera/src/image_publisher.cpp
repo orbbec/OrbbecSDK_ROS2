@@ -41,9 +41,12 @@ class FilteredImageTransportPublisher : public image_publisher {
  public:
   FilteredImageTransportPublisher(rclcpp::Node& node, const std::string& topic_name,
                                   const rmw_qos_profile_t& qos,
-                                  const std::vector<std::string>& excluded_plugins)
-      : loader_(std::make_shared<pluginlib::ClassLoader<image_transport::PublisherPlugin>>(
-            "image_transport", "image_transport::PublisherPlugin")) {
+                                  const std::vector<std::string>& excluded_plugins) {
+    // Callback groups can hold weak references to plugin waitables after publisher shutdown.
+    static const auto shared_loader =
+        std::make_shared<pluginlib::ClassLoader<image_transport::PublisherPlugin>>(
+            "image_transport", "image_transport::PublisherPlugin");
+    loader_ = shared_loader;
 #ifdef ORBBEC_IMAGE_TRANSPORT_USES_REQUIRED_INTERFACES
     const auto topic = node.get_node_topics_interface()->resolve_topic_name(topic_name);
 #else

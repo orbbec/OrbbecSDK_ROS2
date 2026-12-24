@@ -17,6 +17,7 @@
 #include "orbbec_camera/ob_camera_node.h"
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <rclcpp/rclcpp.hpp>
 #include <nlohmann/json.hpp>
 #include <thread>
@@ -386,11 +387,21 @@ void OBCameraNode::setupCameraCtrlServices() {
                                  std::shared_ptr<std_srvs::srv::Empty::Response> response) {
         savePointCloudCallback(request, response);
       });
-  export_config_json_srv_ = node_->create_service<SetString>(
-      "export_config_json", [this](const std::shared_ptr<SetString::Request> request,
-                                   std::shared_ptr<SetString::Response> response) {
-        exportConfigJsonCallback(request, response);
-      });
+  try {
+    auto preset_list = device_->getAvailablePresetList();
+    if (preset_list && preset_list->getCount() > 0) {
+      export_config_json_srv_ = node_->create_service<SetString>(
+          "export_config_json", [this](const std::shared_ptr<SetString::Request> request,
+                                       std::shared_ptr<SetString::Response> response) {
+            exportConfigJsonCallback(request, response);
+          });
+    }
+  } catch (const ob::Error& e) {
+    RCLCPP_DEBUG_STREAM(
+        logger_, "Skip config JSON export service: " << orbbec_camera::formatObErrorWithStatus(e));
+  } catch (const std::exception& e) {
+    RCLCPP_DEBUG_STREAM(logger_, "Skip config JSON export service: " << e.what());
+  }
   if (isPropertyWritable(device_, OB_PROP_IR_CHANNEL_DATA_SOURCE_INT)) {
     switch_ir_camera_srv_ = node_->create_service<SetString>(
         "switch_ir", [this](const std::shared_ptr<SetString::Request> request,
@@ -459,16 +470,20 @@ void OBCameraNode::setupCameraCtrlServices() {
           getUserCalibParamsCallback(request, response);
         });
   }
-  set_ae_reference_stream_srv_ = node_->create_service<SetString>(
-      "set_ae_reference_stream", [this](const std::shared_ptr<SetString::Request> request,
-                                        std::shared_ptr<SetString::Response> response) {
-        setAEReferenceStreamCallback(request, response);
-      });
-  set_ae_strategy_srv_ = node_->create_service<SetString>(
-      "set_ae_strategy", [this](const std::shared_ptr<SetString::Request> request,
-                                std::shared_ptr<SetString::Response> response) {
-        setAEStrategyCallback(request, response);
-      });
+  if (isPropertyWritable(device_, OB_PROP_DEVICE_AE_REFERENCE_INT)) {
+    set_ae_reference_stream_srv_ = node_->create_service<SetString>(
+        "set_ae_reference_stream", [this](const std::shared_ptr<SetString::Request> request,
+                                          std::shared_ptr<SetString::Response> response) {
+          setAEReferenceStreamCallback(request, response);
+        });
+  }
+  if (isPropertyWritable(device_, OB_PROP_DEVICE_AE_STRATEGY_INT)) {
+    set_ae_strategy_srv_ = node_->create_service<SetString>(
+        "set_ae_strategy", [this](const std::shared_ptr<SetString::Request> request,
+                                  std::shared_ptr<SetString::Response> response) {
+          setAEStrategyCallback(request, response);
+        });
+  }
   set_streams_enable_srv_ = node_->create_service<SetBool>(
       "set_streams_enable", [this](const std::shared_ptr<SetBool::Request> request,
                                    std::shared_ptr<SetBool::Response> response) {
@@ -590,7 +605,7 @@ void OBCameraNode::getPointCloudDecimationCallback(
     std::shared_ptr<GetInt32::Response>& response) {
   (void)request;
   try {
-    response->data = point_cloud_decimation_filter_factor_;
+    response->data = point_cloud_decimation_filter_factor_.load();
     response->success = true;
   } catch (const std::exception& e) {
     response->success = false;
@@ -618,9 +633,8 @@ void OBCameraNode::setPointCloudDecimationCallback(
   }
 
   try {
-    point_cloud_decimation_filter_factor_ = request->data;
-    RCLCPP_INFO_STREAM(logger_, "Set point_cloud_decimation_filter_factor to "
-                                    << point_cloud_decimation_filter_factor_);
+    point_cloud_decimation_filter_factor_.store(request->data);
+    RCLCPP_INFO_STREAM(logger_, "Set point_cloud_decimation_filter_factor to " << request->data);
     response->success = true;
     response->message = "Point cloud decimation factor updated successfully";
   } catch (const std::exception& e) {
@@ -849,7 +863,18 @@ void OBCameraNode::setImageRegistrationModeCallback(
 
   std::lock_guard<decltype(device_lock_)> lock(device_lock_);
 
-  if (mode != "OFF" && (!enable_stream_[COLOR] || !enable_stream_[DEPTH])) {
+  if (mode != "OFF" && physis_raw_disparity_) {
+    response->success = false;
+    response->message = "P257G raw disparity does not support image registration";
+    return;
+  }
+  const auto reference_color = pid_ == PHYSIS_257G_PID ? COLOR_LEFT : COLOR;
+  if (pid_ == PHYSIS_257G_PID && mode == "HW_D2C") {
+    response->success = false;
+    response->message = "P257G registration requires software alignment";
+    return;
+  }
+  if (mode != "OFF" && (!enable_stream_[reference_color] || !enable_stream_[DEPTH])) {
     response->success = false;
     response->message =
         "Image registration mode " + mode + " requires both color and depth streams to be enabled";
@@ -994,8 +1019,13 @@ void OBCameraNode::getStreamsEnableCallback(
 void OBCameraNode::setExposureCallback(const std::shared_ptr<SetInt32::Request>& request,
                                        std::shared_ptr<SetInt32::Response>& response,
                                        const stream_index_pair& stream_index) {
+  std::lock_guard<decltype(device_lock_)> lock(device_lock_);
   auto stream = stream_index.first;
   try {
+    if (isAutoExposureEnabled(stream, &response->message)) {
+      response->success = false;
+      return;
+    }
     switch (stream) {
       case OB_STREAM_IR_LEFT:
       case OB_STREAM_IR_RIGHT:
@@ -1071,9 +1101,14 @@ void OBCameraNode::getGainCallback(const std::shared_ptr<GetInt32::Request>& req
 void OBCameraNode::setGainCallback(const std::shared_ptr<SetInt32 ::Request>& request,
                                    std::shared_ptr<SetInt32::Response>& response,
                                    const stream_index_pair& stream_index) {
+  std::lock_guard<decltype(device_lock_)> lock(device_lock_);
   auto stream = stream_index.first;
   OBPropertyID prop_id = OB_PROP_IR_GAIN_INT;
   try {
+    if (isAutoExposureEnabled(stream, &response->message)) {
+      response->success = false;
+      return;
+    }
     switch (stream) {
       case OB_STREAM_IR_LEFT:
       case OB_STREAM_IR_RIGHT:
@@ -1128,6 +1163,13 @@ void OBCameraNode::setAeRoiCallback(const std::shared_ptr<SetArrays ::Request>& 
                                     std::shared_ptr<SetArrays::Response>& response,
                                     const stream_index_pair& stream_index) {
   auto stream = stream_index.first;
+  if (request->data_param.size() != 4 ||
+      !std::all_of(request->data_param.begin(), request->data_param.end(),
+                   [](float value) { return std::isfinite(value); })) {
+    response->success = false;
+    response->message = "AE ROI requires four finite values: left, right, top, bottom";
+    return;
+  }
   if (isGemini301SeriesPID(device_->getDeviceInfo()->getPid()) &&
       (stream != OB_STREAM_COLOR && ae_reference_stream_ == "color")) {
     response->success = false;
@@ -1188,31 +1230,31 @@ void OBCameraNode::setAeRoiCallback(const std::shared_ptr<SetArrays ::Request>& 
         break;
       case OB_STREAM_COLOR:
       case OB_STREAM_COLOR_LEFT:
-      case OB_STREAM_COLOR_RIGHT:
-        config.x0_left = (static_cast<short int>(request->data_param[0]) < 0)
-                             ? 0
-                             : static_cast<short int>(request->data_param[0]);
-        config.x0_left = (static_cast<short int>(request->data_param[0]) > width_[COLOR] - 1)
-                             ? width_[COLOR] - 1
-                             : config.x0_left;
-        config.y0_top = (static_cast<short int>(request->data_param[2]) < 0)
-                            ? 0
-                            : static_cast<short int>(request->data_param[2]);
-        config.y0_top = (static_cast<short int>(request->data_param[2]) > height_[COLOR] - 1)
-                            ? height_[COLOR] - 1
-                            : config.y0_top;
-        config.x1_right = (static_cast<short int>(request->data_param[1]) < 0)
-                              ? 0
-                              : static_cast<short int>(request->data_param[1]);
-        config.x1_right = (static_cast<short int>(request->data_param[1]) > width_[COLOR] - 1)
-                              ? width_[COLOR] - 1
-                              : config.x1_right;
-        config.y1_bottom = (static_cast<short int>(request->data_param[3]) < 0)
-                               ? 0
-                               : static_cast<short int>(request->data_param[3]);
-        config.y1_bottom = (static_cast<short int>(request->data_param[3]) > height_[COLOR] - 1)
-                               ? height_[COLOR] - 1
-                               : config.y1_bottom;
+      case OB_STREAM_COLOR_RIGHT: {
+        if (!isPropertyWritable(device_, OB_STRUCT_COLOR_AE_ROI)) {
+          response->success = false;
+          response->message = "Color AE ROI is not supported by this device";
+          return;
+        }
+        const int width = width_[stream_index];
+        const int height = height_[stream_index];
+        if (width <= 0 || height <= 0) {
+          response->success = false;
+          response->message = "Color stream dimensions are unavailable";
+          return;
+        }
+        const auto clamp_coordinate = [](float value, int limit) {
+          return static_cast<int16_t>(std::clamp(value, 0.0f, static_cast<float>(limit - 1)));
+        };
+        config.x0_left = clamp_coordinate(request->data_param[0], width);
+        config.x1_right = clamp_coordinate(request->data_param[1], width);
+        config.y0_top = clamp_coordinate(request->data_param[2], height);
+        config.y1_bottom = clamp_coordinate(request->data_param[3], height);
+        if (config.x0_left > config.x1_right || config.y0_top > config.y1_bottom) {
+          response->success = false;
+          response->message = "AE ROI requires left <= right and top <= bottom";
+          return;
+        }
         device_->setStructuredData(OB_STRUCT_COLOR_AE_ROI,
                                    reinterpret_cast<const uint8_t*>(&config), sizeof(config));
         device_->getStructuredData(OB_STRUCT_COLOR_AE_ROI, reinterpret_cast<uint8_t*>(&config),
@@ -1225,7 +1267,10 @@ void OBCameraNode::setAeRoiCallback(const std::shared_ptr<SetArrays ::Request>& 
         color_ae_roi_top_ = config.y0_top;
         color_ae_roi_right_ = config.x1_right;
         color_ae_roi_bottom_ = config.y1_bottom;
+        color_ae_roi_last_width_ = width;
+        color_ae_roi_last_height_ = height;
         break;
+      }
       default:
         RCLCPP_ERROR(logger_, "%s NOT a video stream", __FUNCTION__);
         response->success = false;
@@ -1463,29 +1508,10 @@ void OBCameraNode::setAutoExposureCallback(
     const std::shared_ptr<std_srvs::srv::SetBool::Request>& request,
     std::shared_ptr<std_srvs::srv::SetBool::Response>& response,
     const stream_index_pair& stream_index) {
+  std::lock_guard<decltype(device_lock_)> lock(device_lock_);
   auto stream = stream_index.first;
-  OBPropertyID prop_id = OB_PROP_IR_AUTO_EXPOSURE_BOOL;
   try {
-    switch (stream) {
-      case OB_STREAM_IR_LEFT:
-      case OB_STREAM_IR_RIGHT:
-      case OB_STREAM_IR:
-        prop_id = OB_PROP_IR_AUTO_EXPOSURE_BOOL;
-        break;
-      case OB_STREAM_DEPTH:
-        prop_id = OB_PROP_DEPTH_AUTO_EXPOSURE_BOOL;
-        break;
-      case OB_STREAM_COLOR:
-      case OB_STREAM_COLOR_LEFT:
-      case OB_STREAM_COLOR_RIGHT:
-        prop_id = OB_PROP_COLOR_AUTO_EXPOSURE_BOOL;
-        break;
-      default:
-        RCLCPP_ERROR(logger_, "%s NOT a video stream", __FUNCTION__);
-        response->success = false;
-        response->message = "NOT a video stream";
-        return;
-    }
+    const auto prop_id = autoExposureProperty(stream);
     auto range = device_->getIntPropertyRange(prop_id);
     if (request->data < range.min || request->data > range.max) {
       response->success = false;
@@ -1806,10 +1832,11 @@ void OBCameraNode::getDeviceConfigCallback(const std::shared_ptr<GetDeviceConfig
   };
 
   try {
-    if (can_read(OB_PROP_DISPARITY_TO_DEPTH_BOOL) &&
+    const bool can_read_hardware_depth = can_read(OB_PROP_DISPARITY_TO_DEPTH_BOOL);
+    if ((can_read_hardware_depth || pid_ == PHYSIS_257G_PID) &&
         can_read(OB_PROP_SDK_DISPARITY_TO_DEPTH_BOOL)) {
       response->disparity_to_depth_mode = disparityToDepthModeToString(
-          device_->getBoolProperty(OB_PROP_DISPARITY_TO_DEPTH_BOOL),
+          can_read_hardware_depth && device_->getBoolProperty(OB_PROP_DISPARITY_TO_DEPTH_BOOL),
           device_->getBoolProperty(OB_PROP_SDK_DISPARITY_TO_DEPTH_BOOL));
     }
   } catch (const ob::Error& e) {
@@ -2295,6 +2322,11 @@ void OBCameraNode::toggleSensorCallback(const std::shared_ptr<SetBool::Request>&
 bool OBCameraNode::toggleSensor(const stream_index_pair& stream_index, bool enabled,
                                 std::string& msg) {
   std::lock_guard<decltype(device_lock_)> lock(device_lock_);
+  if (pid_ == PHYSIS_257G_PID && depth_registration_ && !enabled &&
+      (stream_index == DEPTH || stream_index == COLOR_LEFT)) {
+    msg = "Turn off P257G registration before disabling left color or depth";
+    return false;
+  }
   try {
     const bool interleave_frame_enable = interleave_frame_enable_;
     stopStreams();

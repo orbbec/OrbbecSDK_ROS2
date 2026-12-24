@@ -157,6 +157,17 @@ Here is the device support list of main branch (v1.x) and v2-main branch (v2.x):
       <td>recommended for new designs</td>
     </tr>
     <tr>
+      <td rowspan="2" style="text-align: center; font-weight: bold;">Physis</td>
+      <td>Physis 157g</td>
+      <td>not supported</td>
+      <td>recommended for new designs</td>
+    </tr>
+    <tr>
+      <td>Physis 257g</td>
+      <td>not supported</td>
+      <td>recommended for new designs</td>
+    </tr>
+    <tr>
       <td style="text-align: center; font-weight: bold;">Gemini 340</td>
       <td>Gemini 345Lg</td>
       <td>not supported</td>
@@ -446,6 +457,17 @@ For optimal performance, we strongly recommend updating to the latest firmware v
     <tr><td>Gemini 335Le</td><td><a href="https://orbbec-debian-repos-aws.s3.amazonaws.com/product/Gemini330_Release_1.8.10.zip">1.8.10</a></td><td>gemini_330_series.launch.py</td></tr>
     <tr><td>Gemini 338Le</td><td><a href="https://orbbec-debian-repos-aws.s3.amazonaws.com/product/Gemini330_Release_v1.8.17.zip">1.8.17</a></td><td>gemini_330_series.launch.py</td></tr>
     <tr><td>Gemini 338Lg</td><td><a href="https://orbbec-debian-repos-aws.s3.amazonaws.com/product/Gemini330_Release_v1.8.17.zip">1.8.17</a></td><td>gemini_330_series.launch.py</td></tr>
+    <tr>
+      <td rowspan="2" style="text-align: center; font-weight: bold;">Physis</td>
+      <td>Physis 157g</td>
+      <td><a href="https://doc.orbbec.com/documentation/Physis%20Series%20Documentation/Physis%20Series%20Firmware%20Release">1.1.2</a></td>
+      <td>physis_157g.launch.py</td>
+    </tr>
+    <tr>
+      <td>Physis 257g</td>
+      <td><a href="https://doc.orbbec.com/documentation/Physis%20Series%20Documentation/Physis%20Series%20Firmware%20Release">1.6.63</a></td>
+      <td>physis_257g.launch.py</td>
+    </tr>
     <tr>
       <td style="text-align: center; font-weight: bold;">Gemini 340</td>
       <td>Gemini 345Lg</td>

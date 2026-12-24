@@ -28,7 +28,7 @@ color_width: 0
 color_height: 0
 color_fps: 0
 color_format: "ANY"
-enable_color_auto_exposure: true
+enable_color_auto_exposure: false
 color_exposure: 30 # 3ms
 color_gain: 16 # -1 default
 
@@ -46,7 +46,7 @@ left_ir_width: 0
 left_ir_height: 0
 left_ir_fps: 0
 left_ir_format: "ANY"
-enable_ir_auto_exposure: true
+enable_ir_auto_exposure: false
 ir_exposure: 3000 # 3ms
 ir_gain: 16 # -1 default
 

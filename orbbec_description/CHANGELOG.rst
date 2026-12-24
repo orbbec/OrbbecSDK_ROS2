@@ -5,6 +5,10 @@ Changelog for package orbbec_description
 Forthcoming
 -----------
 
+2.10.11 (2026-12-23)
+--------------------
+* Update package version to 2.10.11.
+
 2.10.7 (2026-11-10)
 -------------------
 * Rename the Gemini 335Le URDF frame ``camera_botton_screw_frame`` to ``camera_bottom_screw_frame`` and update model references. Update downstream references to the old frame name.

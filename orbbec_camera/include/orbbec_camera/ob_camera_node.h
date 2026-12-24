@@ -19,14 +19,17 @@
 #include <nlohmann/json.hpp>
 
 #include <chrono>
+#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <queue>
 #include <rclcpp/rclcpp.hpp>
 #include <string>
 #include <stdexcept>
+#include <thread>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -278,6 +281,10 @@ class OBCameraNode {
   };
 
   void setupDevices();
+  static OBPropertyID autoExposureProperty(OBStreamType stream);
+  bool isAutoExposureEnabled(OBStreamType stream, std::string* reason = nullptr) const;
+
+  void setupPhysisDepth();
 
   void loadConfigJson();
 
@@ -306,6 +313,8 @@ class OBCameraNode {
 
   void setupProfiles();
 
+  std::vector<PendingStreamProfile> selectP257GStreamProfiles();
+
   bool validate301SeriesStreamFrameRates(const std::map<stream_index_pair, int>& fps,
                                          std::string& message) const;
 
@@ -319,11 +328,15 @@ class OBCameraNode {
                                     std::string& message);
 
   bool applyStreamProfiles(const std::vector<PendingStreamProfile>& pending_profiles,
-                           std::string& message);
+                           std::string& message, bool restore_on_failure = true);
 
   void clearColorFrameQueues();
 
   void stopColorFrameThreads();
+
+  void startPointCloudThread();
+
+  void stopPointCloudThread();
 
   void setupImageBuffers();
 
@@ -338,10 +351,13 @@ class OBCameraNode {
   void setupTopics();
 
   void setupImagePublisher(const stream_index_pair& stream_index);
+  const std::string& imageStreamName(const stream_index_pair& stream_index) const;
 
   rmw_qos_profile_t getImageQosProfile(const stream_index_pair& stream_index) const;
 
   void setupPipelineConfig();
+
+  void startImagePipeline();
 
   void setupDiagnosticUpdater();
 
@@ -401,7 +417,8 @@ class OBCameraNode {
       const std::shared_ptr<ob::FrameSet>& frame_set);
   bool convertEnhancedDepthColorFrame(const std::shared_ptr<ob::FrameSet>& frame_set);
   void setupConfidencePublishers();
-  void publishConfidenceFrame(const std::shared_ptr<ob::Frame>& confidence_frame);
+  void publishConfidenceFrame(const std::shared_ptr<ob::Frame>& confidence_frame,
+                              int64_t arrival_system_us = 0, int64_t arrival_steady_us = 0);
 
   void setupCameraInfo();
 
@@ -601,11 +618,25 @@ class OBCameraNode {
   void setIRLongExposureCallback(const std::shared_ptr<std_srvs::srv::SetBool::Request>& request,
                                  std::shared_ptr<std_srvs::srv::SetBool::Response>& response);
 
-  void publishPointCloud(const std::shared_ptr<ob::FrameSet>& frame_set);
+  struct PointCloudJob {
+    std::shared_ptr<ob::FrameSet> frame_set;
+    int decimation_factor;
+    bool publish_depth;
+    bool publish_color;
+  };
 
-  void publishDepthPointCloud(const std::shared_ptr<ob::FrameSet>& frame_set);
+  void enqueuePointCloudFrame(const std::shared_ptr<ob::FrameSet>& frame_set);
 
-  void publishColoredPointCloud(const std::shared_ptr<ob::FrameSet>& frame_set);
+  void onNewPointCloudFrameCallback();
+
+  void publishPointCloud(const PointCloudJob& job);
+
+  void publishDepthPointCloud(const PointCloudJob& job);
+
+  bool prepareDepthXYTables(const std::shared_ptr<ob::DepthFrame>& depth_frame);
+
+  void publishColoredPointCloud(const std::shared_ptr<ob::FrameSet>& frame_set,
+                                int decimation_factor);
 
   void publishRawDepthImage(const std::shared_ptr<ob::Frame>& depth_frame);
 
@@ -704,7 +735,7 @@ class OBCameraNode {
   int init_interleave_laser_param();
 
   // Set ROI
-  void setColorAutoExposureROI();
+  void setColorAutoExposureROI(const stream_index_pair& stream_index);
   void setDepthAutoExposureROI();
 
   void setDisparitySearchOffset();
@@ -851,7 +882,7 @@ class OBCameraNode {
   rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr depth_cloud_pub_;
   bool enable_point_cloud_ = true;
   bool enable_colored_point_cloud_ = false;
-  int point_cloud_decimation_filter_factor_ = 1;
+  std::atomic_int point_cloud_decimation_filter_factor_{1};
   std::recursive_mutex point_cloud_mutex_;
 
   orbbec_camera_msgs::msg::DeviceInfo device_info_;
@@ -938,8 +969,11 @@ class OBCameraNode {
   bool enable_left_ir_sequence_id_filter_ = false;
   int left_ir_sequence_id_filter_id_ = -1;
   bool enable_frame_sync_ = false;
-  // Only for Gemini2 device
   std::string disparity_to_depth_mode_;
+  std::string stereo_model_type_;
+  std::string stereo_rectify_mode_;
+  int confidence_threshold_ = -1;
+  bool physis_raw_disparity_ = false;
   std::string depth_work_mode_;
   std::string preset_resolution_config_;
   OBMultiDeviceSyncMode sync_mode_ = OBMultiDeviceSyncMode::OB_MULTI_DEVICE_SYNC_MODE_FREE_RUN;
@@ -1033,6 +1067,14 @@ class OBCameraNode {
   std::mutex right_color_frame_queue_lock_;
   std::condition_variable right_color_frame_queue_cv_;
 
+  // For point clouds, keep only the newest waiting frameset.
+  PointCloudJob pending_point_cloud_job_{};
+  uint64_t point_cloud_queue_overflow_count_ = 0;
+  std::thread point_cloud_thread_;
+  std::mutex point_cloud_queue_lock_;
+  std::condition_variable point_cloud_queue_cv_;
+  bool stop_point_cloud_thread_ = true;
+
   bool ordered_pc_ = false;
   bool enable_depth_scale_ = true;
   int depth_decimation_factor_ = 1;
@@ -1099,6 +1141,8 @@ class OBCameraNode {
   std::atomic_bool enable_enhanced_depth_{false};
   std::string enhanced_depth_model_path_;
   int enhanced_depth_confidence_threshold_ = -1;
+  bool enable_sdk_confidence_ = false;
+  std::atomic_bool confidence_stream_configured_{false};
   rclcpp::Publisher<sensor_msgs::msg::Image>::SharedPtr confidence_image_publisher_;
   cv::Mat confidence_image_;
   OBStreamType align_target_stream_ = OB_STREAM_COLOR;
@@ -1116,10 +1160,10 @@ class OBCameraNode {
   uint8_t* rgb_point_cloud_buffer_ = nullptr;
   uint32_t rgb_point_cloud_buffer_size_ = 0;
   std::optional<OBXYTables> depth_xy_tables_;
-  float* depth_xy_table_data_ = nullptr;
-  uint32_t depth_xy_table_data_size_ = 0;
-  uint8_t* depth_point_cloud_buffer_ = nullptr;
-  uint32_t depth_point_cloud_buffer_size_ = 0;
+  std::vector<float> depth_xy_table_data_;
+  OBCameraIntrinsic depth_xy_intrinsic_{};
+  OBCameraDistortion depth_xy_distortion_{};
+  sensor_msgs::msg::PointCloud2::UniquePtr depth_cloud_msg_;
   int min_depth_limit_ = 0;
   int max_depth_limit_ = 0;
   std::string time_domain_ = "global";  // device, system, global

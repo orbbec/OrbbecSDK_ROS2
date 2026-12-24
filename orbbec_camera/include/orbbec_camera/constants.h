@@ -24,7 +24,7 @@
 
 #define OB_ROS_MAJOR_VERSION 2
 #define OB_ROS_MINOR_VERSION 10
-#define OB_ROS_PATCH_VERSION 7
+#define OB_ROS_PATCH_VERSION 11
 
 #ifndef STRINGIFY
 #define STRINGIFY(arg) #arg
@@ -101,6 +101,8 @@ const std::string DEFAULT_TOPIC_ODOM_IN = "";
 const std::string DEFAULT_D2C_MODE = "sw";  // sw = software mode, hw=hardware mode, none,
 const float ROS_DEPTH_SCALE = 0.001;
 
+const int32_t PHYSIS_257G_PID = 0x1501;
+const int32_t PHYSIS_157G_PID = 0x1502;
 const int32_t FEMTO_OW_PID = 0x0638;
 const int32_t FEMTO_BOLT_PID = 0x066b;
 const int32_t FEMTO_LIVE_PID = 0x0668;
@@ -120,7 +122,6 @@ const int GEMINI2RL_PID = 0x06d1;
 
 const int GEMINI2R_PID2 = 0x0800;
 const int GEMINI2RL_PID2 = 0x0804;
-const std::string ORB_DEFAULT_LOCK_NAME = "orbbec_device_lock";
 const int32_t GEMINI_335_PID = 0x0800;    // Gemini 335 / 335e
 const int32_t GEMINI_330_PID = 0x0801;    // Gemini 330
 const int32_t GEMINI_336_PID = 0x0803;    // Gemini 336 / 336e
@@ -167,7 +168,8 @@ inline bool isGemini301SeriesPID(uint32_t pid) {
 
 inline bool isGmslCameraPID(uint32_t pid) {
   return pid == GEMINI_335LG_PID || pid == GEMINI_338LG_PID || pid == GEMINI_345LG_PID ||
-         pid == GEMINI_305G_PID || pid == GEMINI_309G_PID;
+         pid == GEMINI_305G_PID || pid == GEMINI_309G_PID || pid == PHYSIS_157G_PID ||
+         pid == PHYSIS_257G_PID;
 }
 
 }  // namespace orbbec_camera

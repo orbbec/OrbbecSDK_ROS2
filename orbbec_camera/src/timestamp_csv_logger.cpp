@@ -9,7 +9,8 @@
 namespace orbbec_camera {
 
 TimestampCsvLogger::TimestampCsvLogger(Config config, rclcpp::Logger logger)
-    : logger_(std::move(logger)) {
+    : logger_(std::move(logger)),
+      confidence_csv_file_path_(config.confidence_supported ? config.csv_file_path : "") {
   const auto create_image_logger = [this, &config](FrameTimestampCsvLogger::OutputMode mode) {
     auto timestamp_logger = std::make_unique<FrameTimestampCsvLogger>(
         config.frame_drop_log_enabled, config.csv_file_path, mode, logger_);
@@ -81,7 +82,7 @@ bool TimestampCsvLogger::imageEnabled() const {
          (right_color_logger_ && right_color_logger_->enabled()) ||
          (depth_logger_ && depth_logger_->enabled()) ||
          (left_ir_logger_ && left_ir_logger_->enabled()) ||
-         (right_ir_logger_ && right_ir_logger_->enabled());
+         (right_ir_logger_ && right_ir_logger_->enabled()) || !confidence_csv_file_path_.empty();
 }
 
 bool TimestampCsvLogger::imageStreamEnabled(OBStreamType stream_type) const {
@@ -126,6 +127,14 @@ void TimestampCsvLogger::recordImageFrameArrival(OBStreamType stream_type,
                                                  int64_t arrival_system_us,
                                                  int64_t arrival_steady_us,
                                                  bool image_publish_expected) {
+  if (stream_type == OB_STREAM_CONFIDENCE && frame && !confidence_csv_file_path_.empty()) {
+    std::lock_guard<std::mutex> lock(confidence_logger_mutex_);
+    if (!confidence_logger_ && !shutdown_requested_.load()) {
+      confidence_logger_ = std::make_unique<FrameTimestampCsvLogger>(
+          false, confidence_csv_file_path_, FrameTimestampCsvLogger::OutputMode::CONFIDENCE,
+          logger_);
+    }
+  }
   auto *timestamp_logger = imageLoggerForStream(stream_type);
   if (timestamp_logger) {
     timestamp_logger->recordStandaloneFrameArrival(stream_type, frame, arrival_system_us,
@@ -198,6 +207,8 @@ void TimestampCsvLogger::shutdown() noexcept {
   shutdown_logger(depth_logger_, "depth timestamp CSV logger");
   shutdown_logger(left_ir_logger_, "left IR timestamp CSV logger");
   shutdown_logger(right_ir_logger_, "right IR timestamp CSV logger");
+  auto *confidence_logger = imageLoggerForStream(OB_STREAM_CONFIDENCE);
+  shutdown_logger(confidence_logger, "confidence timestamp CSV logger");
   shutdown_logger(synced_imu_logger_, "synced IMU timestamp CSV logger");
   shutdown_logger(accel_logger_, "accel timestamp CSV logger");
   shutdown_logger(gyro_logger_, "gyro timestamp CSV logger");
@@ -221,6 +232,10 @@ FrameTimestampCsvLogger *TimestampCsvLogger::imageLoggerForStream(OBStreamType s
   }
   if (stream_type == OB_STREAM_IR_RIGHT) {
     return right_ir_logger_.get();
+  }
+  if (stream_type == OB_STREAM_CONFIDENCE) {
+    std::lock_guard<std::mutex> lock(confidence_logger_mutex_);
+    return confidence_logger_.get();
   }
   return nullptr;
 }

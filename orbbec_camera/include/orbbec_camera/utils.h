@@ -23,13 +23,7 @@
 #include "sensor_msgs/distortion_models.hpp"
 #include "sensor_msgs/msg/camera_info.hpp"
 #include "orbbec_camera_msgs/msg/extrinsics.hpp"
-#if __has_include(<tf2/LinearMath/Quaternion.hpp>)
 #include <tf2/LinearMath/Quaternion.hpp>
-#elif __has_include(<tf2/LinearMath/Quaternion.h>)
-#include <tf2/LinearMath/Quaternion.h>
-#else
-#error "No compatible tf2 Quaternion header found"
-#endif
 #include <sensor_msgs/msg/point_cloud2.hpp>
 #include <opencv2/opencv.hpp>
 #include <openssl/evp.h>

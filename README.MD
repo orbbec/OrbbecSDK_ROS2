@@ -460,12 +460,12 @@ For optimal performance, we strongly recommend updating to the latest firmware v
     <tr>
       <td rowspan="2" style="text-align: center; font-weight: bold;">Physis</td>
       <td>Physis 157g</td>
-      <td>/</td>
+      <td><a href="https://doc.orbbec.com/documentation/Physis%20Series%20Documentation/Physis%20Series%20Firmware%20Release">1.1.2</a></td>
       <td>physis_157g.launch.py</td>
     </tr>
     <tr>
       <td>Physis 257g</td>
-      <td>/</td>
+      <td><a href="https://doc.orbbec.com/documentation/Physis%20Series%20Documentation/Physis%20Series%20Firmware%20Release">1.6.63</a></td>
       <td>physis_257g.launch.py</td>
     </tr>
     <tr>

@@ -33,8 +33,8 @@ The paths below are relative to the directory printed by the second command, or 
 | [`examples/gmsl_multi_camera_sync/multi_gmsl_camera_synced.launch.py`](https://github.com/orbbec/OrbbecSDK_ROS2/blob/v2-main/orbbec_camera/examples/gmsl_multi_camera_sync/multi_gmsl_camera_synced.launch.py) | Defines one launch block per camera and the startup order. |
 | [`config/camera_secondary_params.yaml`](https://github.com/orbbec/OrbbecSDK_ROS2/blob/v2-main/orbbec_camera/config/camera_secondary_params.yaml) | Both blocks load this file by default. It enables color and depth on Gemini 330 series cameras. |
 | `launch/gemini_330_series.launch.py` | Gemini 330 series. Use `enable_color`, `color_fps`, `enable_depth` and `depth_fps`. |
-| `launch/physis_157g.launch.py` | Physis 157G. Use `enable_color` and `color_fps` for its color stream. |
-| `launch/physis_257g.launch.py` | Physis 257G. Use `enable_left_color`, `enable_right_color` and `enable_depth`. Set `left_color_fps`, `right_color_fps` and `depth_fps` to the same rate for enabled streams. |
+| `launch/physis_157g.launch.py` | Physis 157g. Use `enable_color` and `color_fps` for its color stream. |
+| `launch/physis_257g.launch.py` | Physis 257g. Use `enable_left_color`, `enable_right_color` and `enable_depth`. Set `left_color_fps`, `right_color_fps` and `depth_fps` to the same rate for enabled streams. |
 
 ### Change ports, models or stream settings
 
@@ -56,12 +56,12 @@ In `~/gmsl/multi_gmsl_camera_synced.launch.py`, replace the `config_file_dir` li
 Edit both camera blocks (`launch1_include` and `launch2_include`).
 
 - Give each camera a unique `camera_name` (topic namespace) and its own `usb_port`. Replace `gmsl2-1` and `gmsl2-3` with the reported ports. Set `device_num` to the total camera count in each block (`2` here).
-- When you change models, replace the filename in `os.path.join(launch_file_dir, "gemini_330_series.launch.py")` and select a supported `sync_mode` below. For two Physis 257G cameras, use `physis_257g.launch.py` and `secondary` in both blocks.
+- When you change models, replace the filename in `os.path.join(launch_file_dir, "gemini_330_series.launch.py")` and select a supported `sync_mode` below. For two Physis 257g cameras, use `physis_257g.launch.py` and `secondary` in both blocks.
 - For identical settings, keep `"config_file_path": secondary_config_file_path` in both blocks. For different settings, create `camera_01.yaml` and `camera_02.yaml` in `~/gmsl/`. Use `"config_file_path": os.path.join(config_file_dir, "camera_01.yaml"),` in the first block and substitute `camera_02.yaml` in the second.
 
 Put parameters at the top level of the YAML file. YAML values override matching launch arguments. The launch files ignore unknown keys. Keep ports, names and trigger settings out of shared YAML.
 
-For a Physis 257G at 30 FPS, replace the YAML contents with these settings.
+For a Physis 257g at 30 FPS, replace the YAML contents with these settings.
 
 ```yaml
 enable_left_color: true
@@ -79,10 +79,10 @@ depth_fps: 30
 | `sync_mode` | Without a trigger | With a trigger |
 | --- | --- | --- |
 | `secondary_synced` | Starts and continues capturing at the configured rate. | Adjusts capture timing to the PWM signal. Match the trigger frequency to the stream rate. The Gemini 330 example uses this mode. |
-| `secondary` | Waits for a trigger and stops capturing when the signal stops. | Captures on each pulse. Match the trigger frequency to the stream rate. Physis 157G and 257G support `secondary` but do not support `secondary_synced`. |
+| `secondary` | Waits for a trigger and stops capturing when the signal stops. | Captures on each pulse. Match the trigger frequency to the stream rate. Physis 157g and 257g support `secondary` but do not support `secondary_synced`. |
 | `hardware_triggering` | Waits for a trigger. | Captures `frames_per_trigger` frames per trigger on supported cameras. For Gemini 330 GMSL cameras, keep the frequency at or below half the stream rate (up to 15 Hz at 30 FPS with one frame per trigger). |
 
-With SDK 2.10.8, `hardware_triggering` requires Physis 157G firmware 1.1.2 or later, or Physis 257G firmware 1.6.64 or later. Check the supported modes for your model, firmware and SDK.
+With SDK 2.10.8, `hardware_triggering` requires Physis 157g firmware 1.1.2 or later, or Physis 257g firmware 1.6.64 or later. Check the supported modes for your model, firmware and SDK.
 
 | Launch argument | Default | How to set it |
 | --- | --- | --- |
@@ -103,7 +103,7 @@ ros2 launch ~/gmsl/multi_gmsl_camera_synced.launch.py
 
 If the installed example already matches your setup, run `ros2 launch orbbec_camera multi_gmsl_camera_synced.launch.py` instead.
 
-### Test one Physis 257G
+### Test one Physis 257g
 
 Stop any other launch using the camera or PWM source. Replace `gmsl2-7` with your port.
 

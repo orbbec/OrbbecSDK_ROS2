@@ -33,8 +33,8 @@ ros2 pkg prefix --share orbbec_camera
 | [`examples/gmsl_multi_camera_sync/multi_gmsl_camera_synced.launch.py`](https://github.com/orbbec/OrbbecSDK_ROS2/blob/v2-main/orbbec_camera/examples/gmsl_multi_camera_sync/multi_gmsl_camera_synced.launch.py) | 多机启动入口，指定每台相机的启动文件、参数和启动顺序。 |
 | [`config/camera_secondary_params.yaml`](https://github.com/orbbec/OrbbecSDK_ROS2/blob/v2-main/orbbec_camera/config/camera_secondary_params.yaml) | 示例中的两台相机共用此文件，默认启用 Gemini 330 系列的彩色流和深度流。 |
 | `launch/gemini_330_series.launch.py` | Gemini 330 系列。通过 `enable_color`、`color_fps`、`enable_depth` 和 `depth_fps` 设置彩色流和深度流。 |
-| `launch/physis_157g.launch.py` | Physis 157G。通过 `enable_color` 和 `color_fps` 设置彩色流。 |
-| `launch/physis_257g.launch.py` | Physis 257G。通过 `enable_left_color`、`enable_right_color` 和 `enable_depth` 开关各路流。已启用的流应设置相同的帧率，分别使用 `left_color_fps`、`right_color_fps` 和 `depth_fps`。 |
+| `launch/physis_157g.launch.py` | Physis 157g。通过 `enable_color` 和 `color_fps` 设置彩色流。 |
+| `launch/physis_257g.launch.py` | Physis 257g。通过 `enable_left_color`、`enable_right_color` 和 `enable_depth` 开关各路流。已启用的流应设置相同的帧率，分别使用 `left_color_fps`、`right_color_fps` 和 `depth_fps`。 |
 
 ### 更换端口、机型或出流配置
 
@@ -56,12 +56,12 @@ cp -n "$share/config/camera_secondary_params.yaml" ~/gmsl/
 分别修改 `launch1_include` 和 `launch2_include` 中的相机配置。
 
 - 为每台相机设置唯一的 `camera_name`（话题命名空间），将 `usb_port` 的示例值 `gmsl2-1`、`gmsl2-3` 替换为实际端口。每个配置块的 `device_num` 都填相机总数，双机填 `2`。
-- 更换机型时，替换 `os.path.join(launch_file_dir, "gemini_330_series.launch.py")` 中的文件名，并按下表选择 `sync_mode`。例如，换成两台 Physis 257G 时，两处都改用 `physis_257g.launch.py`，同步模式都改为 `secondary`。
+- 更换机型时，替换 `os.path.join(launch_file_dir, "gemini_330_series.launch.py")` 中的文件名，并按下表选择 `sync_mode`。例如，换成两台 Physis 257g 时，两处都改用 `physis_257g.launch.py`，同步模式都改为 `secondary`。
 - 共用配置时，两处保留 `"config_file_path": secondary_config_file_path`。如需分别配置，在 `~/gmsl/` 下创建 `camera_01.yaml` 和 `camera_02.yaml`。第一处改为 `"config_file_path": os.path.join(config_file_dir, "camera_01.yaml"),`，第二处使用 `camera_02.yaml`。
 
 YAML 中的参数直接写在顶层。启动文件已声明的同名参数以 YAML 为准，未声明的参数会被忽略。建议将端口、相机名称和触发设置留在各自的启动配置中，避免被共用 YAML 覆盖。
 
-例如，换用 Physis 257G 时，可以将 YAML 内容替换为以下 30 FPS 配置。
+例如，换用 Physis 257g 时，可以将 YAML 内容替换为以下 30 FPS 配置。
 
 ```yaml
 enable_left_color: true
@@ -79,10 +79,10 @@ depth_fps: 30
 | `sync_mode` | 无触发信号时 | 有触发信号时 |
 | --- | --- | --- |
 | `secondary_synced` | 按配置帧率采集，触发停止后仍继续采集。 | 根据 PWM 信号调整采集时刻，触发频率应与出流帧率一致。Gemini 330 双机示例使用此模式。 |
-| `secondary` | 等待触发，触发停止后停止采集。 | 按脉冲采集，触发频率应与配置帧率一致。Physis 157G 和 257G 支持 `secondary`，不支持 `secondary_synced`。 |
+| `secondary` | 等待触发，触发停止后停止采集。 | 按脉冲采集，触发频率应与配置帧率一致。Physis 157g 和 257g 支持 `secondary`，不支持 `secondary_synced`。 |
 | `hardware_triggering` | 等待触发。 | 支持此模式的相机每次触发采集 `frames_per_trigger` 帧。Gemini 330 系列的 GMSL 触发频率不应超过配置帧率的一半。例如，30 FPS、每次触发一帧时，最高为 15 Hz。 |
 
-使用 SDK 2.10.8 时，`hardware_triggering` 要求 Physis 157G 固件为 1.1.2 或更高版本，Physis 257G 固件为 1.6.64 或更高版本。请根据机型、固件和 SDK 版本选择支持的模式。
+使用 SDK 2.10.8 时，`hardware_triggering` 要求 Physis 157g 固件为 1.1.2 或更高版本，Physis 257g 固件为 1.6.64 或更高版本。请根据机型、固件和 SDK 版本选择支持的模式。
 
 | 启动参数 | 默认值 | 设置方法 |
 | --- | --- | --- |
@@ -103,7 +103,7 @@ ros2 launch ~/gmsl/multi_gmsl_camera_synced.launch.py
 
 如果安装目录中的示例已符合实际配置，可直接运行 `ros2 launch orbbec_camera multi_gmsl_camera_synced.launch.py`。
 
-### 单台 Physis 257G 触发测试
+### 单台 Physis 257g 触发测试
 
 先停止其他占用该相机或 PWM 触发源的程序。将 `gmsl2-7` 替换为实际端口。
 

@@ -47,8 +47,14 @@
     ros2 service call /camera/set_right_color_ae_roi orbbec_camera_msgs/srv/SetArrays '{data_param: [0, 1279, 0, 719]}'
     ```
 
-*   `/camera/toggle_left_color`, `/camera/toggle_right_color`
-    *   Use `std_srvs/srv/SetBool` to enable or disable the corresponding color stream. If that stream is used for alignment and depth calculation, turn off alignment and depth output first.
+*   `/camera/toggle_left_color` & `/camera/toggle_right_color`
+
+    Set `data` to `true` to enable the corresponding color stream or `false` to disable it. Before disabling a stream used for alignment and depth calculation, turn off alignment and depth output.
+
+    ```bash
+    ros2 service call /camera/toggle_left_color std_srvs/srv/SetBool '{data: true}'
+    ros2 service call /camera/toggle_right_color std_srvs/srv/SetBool '{data: true}'
+    ```
 
 #### Depth Stream
 *   `/camera/toggle_depth`

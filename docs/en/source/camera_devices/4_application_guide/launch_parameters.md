@@ -96,8 +96,10 @@ The following are the launch parameters available:
     *   `qos_history` accepts `DEFAULT`, `KEEP_LAST`, or `KEEP_ALL` (case-insensitive); `DEFAULT` keeps the history policy from `[stream]_qos`. Set `qos_depth` to `-1` to keep the base QoS depth, or to a positive value to override it.
 * **`color.image_raw.enable_pub_plugins`**
   * Enable Color image transport plugins. The enabled list is determined by the device launch file. See [Compressed Image](compressed_image.md) for subscribing to compressed images.
-* **`left_color.image_raw.enable_pub_plugins`**, **`right_color.image_raw.enable_pub_plugins`**
-  * Set the image transport plugins for the left and right color streams. See [Compressed Image](compressed_image.md).
+* **`left_color.image_raw.enable_pub_plugins`**
+  * Set the image transport plugins for the left color stream. See [Compressed Image](compressed_image.md).
+* **`right_color.image_raw.enable_pub_plugins`**
+  * Set the image transport plugins for the right color stream. See [Compressed Image](compressed_image.md).
 * **`depth.image_raw.enable_pub_plugins`**
   * Enable Depth image transport plugins. The enabled list is determined by the device launch file. See [Compressed Image](compressed_image.md) for subscribing to compressed images.
 * **`left_ir.image_raw.enable_pub_plugins`**
@@ -248,12 +250,14 @@ The following are the launch parameters available:
 
 Availability depends on the device and its launch file.
 
-| Parameter | Values and behavior |
-| --- | --- |
-| `stereo_model_type` | Select `small`, `medium`, or `large`. Leave empty to keep the SDK setting. |
-| `stereo_rectify_mode` | Select `crop` or `preserve`. Leave empty to keep the SDK setting. |
-| `enable_confidence` | Enable native confidence output. Enable the depth stream as well. |
-| `confidence_threshold` | Set the native confidence threshold from `0` to `255`. Use `-1` to keep the SDK setting. |
+*   **`stereo_model_type`**
+    *   Select the `small`, `medium`, or `large` stereo depth model. Leave empty to keep the SDK setting.
+*   **`stereo_rectify_mode`**
+    *   Set the stereo rectification mode to `crop` or `preserve`. Leave empty to keep the SDK setting.
+*   **`enable_confidence`**
+    *   Enable native confidence output. Enable the depth stream as well.
+*   **`confidence_threshold`**
+    *   Set the native confidence threshold from `0` to `255`. Use `-1` to keep the SDK setting.
 
 Set the stereo model, rectification mode, and confidence threshold at startup. If the device requires synchronized stereo color settings, use matching resolution, frame rate, and format for the enabled left and right streams. When using color and depth together, choose a profile combination supported by the device.
 

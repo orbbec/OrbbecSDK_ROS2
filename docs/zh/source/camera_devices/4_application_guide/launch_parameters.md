@@ -96,8 +96,10 @@
     *   `qos_history` 支持 `DEFAULT`、`KEEP_LAST` 和 `KEEP_ALL`（大小写不敏感）；`DEFAULT` 表示沿用 `[stream]_qos` 的 History 策略。`qos_depth` 设置为 `-1` 时沿用基础 QoS 的 Depth；设置为正数时覆盖该值。
 * **`color.image_raw.enable_pub_plugins`**
   * 启用彩色图像传输插件。具体启用列表由设备 launch 文件决定。压缩图像订阅方法参考 [压缩图像](compressed_image.md)。
-* **`left_color.image_raw.enable_pub_plugins`**、**`right_color.image_raw.enable_pub_plugins`**
-  * 分别设置左右彩色流的图像传输插件。参见 [压缩图像](compressed_image.md)。
+* **`left_color.image_raw.enable_pub_plugins`**
+  * 设置左彩色流的图像传输插件。参见 [压缩图像](compressed_image.md)。
+* **`right_color.image_raw.enable_pub_plugins`**
+  * 设置右彩色流的图像传输插件。参见 [压缩图像](compressed_image.md)。
 * **`depth.image_raw.enable_pub_plugins`**
   * 启用深度图像传输插件。具体启用列表由设备 launch 文件决定。压缩图像订阅方法参考 [压缩图像](compressed_image.md)。
 * **`left_ir.image_raw.enable_pub_plugins`**
@@ -249,12 +251,14 @@
 
 以下参数的可用性取决于设备和 launch 文件。
 
-| 参数 | 可选值与行为 |
-| --- | --- |
-| `stereo_model_type` | 选择立体深度模型，支持 `small`、`medium`、`large`。留空沿用 SDK 设置。 |
-| `stereo_rectify_mode` | 选择双目校正模式，支持 `crop`、`preserve`。留空沿用 SDK 设置。 |
-| `enable_confidence` | 启用设备原生置信度输出，需要同时启用深度流。 |
-| `confidence_threshold` | 设置原生置信度阈值，范围为 `0–255`，`-1` 沿用 SDK 设置。 |
+*   **`stereo_model_type`**
+    *   选择双目深度模型，支持 `small`、`medium`、`large`。留空沿用 SDK 设置。
+*   **`stereo_rectify_mode`**
+    *   选择双目校正模式，支持 `crop`、`preserve`。留空沿用 SDK 设置。
+*   **`enable_confidence`**
+    *   启用设备原生置信度输出，需要同时启用深度流。
+*   **`confidence_threshold`**
+    *   设置原生置信度阈值，范围为 `0–255`，`-1` 沿用 SDK 设置。
 
 模型、校正模式和置信度阈值在启动时设置。设备要求双目彩色同步时，请为已启用的左右彩色流选择相同的分辨率、帧率和格式。彩色与深度同时开启时，请选择设备支持的档位组合。
 

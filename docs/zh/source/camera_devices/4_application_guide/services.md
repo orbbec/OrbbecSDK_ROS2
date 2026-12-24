@@ -47,8 +47,14 @@
     ros2 service call /camera/set_right_color_ae_roi orbbec_camera_msgs/srv/SetArrays '{data_param: [0, 1279, 0, 719]}'
     ```
 
-*   `/camera/toggle_left_color`、`/camera/toggle_right_color`
-    *   使用 `std_srvs/srv/SetBool` 启停对应彩色流。若要关闭的彩色流用于对齐和深度计算，请先关闭对齐和深度输出。
+*   `/camera/toggle_left_color` & `/camera/toggle_right_color`
+
+    将 `data` 设为 `true` 启用对应彩色流，设为 `false` 关闭。若要关闭的彩色流用于对齐和深度计算，请先关闭对齐和深度输出。
+
+    ```bash
+    ros2 service call /camera/toggle_left_color std_srvs/srv/SetBool '{data: true}'
+    ros2 service call /camera/toggle_right_color std_srvs/srv/SetBool '{data: true}'
+    ```
 
 #### 深度流
 *   `/camera/toggle_depth`

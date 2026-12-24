@@ -8,6 +8,8 @@
 
 这些话题提供每个启用的相机数据流的原始图像数据和相应的校准信息。对于 `color`、`left_color`、`right_color`、`depth`、`ir`、`left_ir` 和 `right_ir` 数据流，模式是一致的。
 
+对于支持的 RAW10（`RW10`）彩色输入，驱动以 `mono8` 编码发布图像。如需对齐或生成彩色点云，请选用与该功能兼容的彩色输入格式。
+
 *   `/camera/color/image_raw`
     *   彩色流的 ROS 图像数据。订阅该话题时，输入格式为 `YUYV`、`UYVY`、`I420`、`NV12`、`NV21` 或 `MJPG` 的彩色图像会在主机侧转换或解码为 `rgb8` 后发布；输入为 `RGB` 或 `RGB888` 时发布编码为 `rgb8`，输入为 `BGR`、`RGBA` 或 `BGRA` 时分别保留为 `bgr8`、`rgba8` 或 `bgra8`。
 *   `/camera/color/image_raw/compressed`
@@ -19,10 +21,16 @@
 
 *   `/camera/left_color/image_raw`
     *   左彩色流的 ROS 图像数据。
+*   `/camera/left_color/camera_info`
+    *   左彩色流的相机校准数据。
+*   `/camera/left_color/metadata`
+    *   左彩色流的元数据，仅在设备支持时发布。
 *   `/camera/right_color/image_raw`
     *   右彩色流的 ROS 图像数据。
-
-左右彩色流分别使用 `left_color` 和 `right_color` 下的 `camera_info` 和 `metadata` 话题，后者取决于设备支持。对于 Wrapper 支持的 RAW10（`RW10`）输入，ROS 图像编码为 `mono8`。使用对齐或彩色点云时，请选择设备支持的彩色输入格式。
+*   `/camera/right_color/camera_info`
+    *   右彩色流的相机校准数据。
+*   `/camera/right_color/metadata`
+    *   右彩色流的元数据，仅在设备支持时发布。
 
 *   `/camera/depth/image_raw`
     *   深度流的原始图像数据。
@@ -35,9 +43,16 @@
     *   软件对齐前的深度图像。
     *   **条件：** 仅在 `depth_registration` 为 `true`、`align_mode` 为 `SW` 且对齐目标为 `COLOR`（SW D2C）时发布；SW C2D 和硬件对齐时不发布。
 *   `/camera/disparity/image_raw`
-    *   支持独立视差话题的设备在 `disparity_to_depth_mode:=disable` 时，通过该话题发布 `16UC1` 原始视差。距离深度使用 `/camera/depth/image_raw`。原始视差模式会关闭图像对齐和点云输出。视差模式下，相机信息和可用的元数据分别发布到 `disparity/camera_info` 和 `disparity/metadata`。
+    *   使用 `16UC1` 编码的原始视差图。切换到深度模式后，深度图发布在 `/camera/depth/image_raw`。
+    *   **条件：** 设备支持独立视差话题，且设置了 `disparity_to_depth_mode:=disable`。此模式会关闭图像对齐和点云输出。
+*   `/camera/disparity/camera_info`
+    *   原始视差模式下的相机校准数据。
+*   `/camera/disparity/metadata`
+    *   原始视差模式下的元数据，仅在设备支持时发布。
 *   `/camera/confidence/image_raw`
-    *   发布设备原生或 `EnhancedDepthFilter` 生成的置信度图像。原生输出需要同时启用深度和 `enable_confidence`。`Y8` 置信度帧发布为 `mono8`，`Y16` 发布为 `mono16`。该话题有订阅者时发布图像。
+    *   设备原生或 `EnhancedDepthFilter` 生成的置信度图像。`Y8` 帧发布为 `mono8`，`Y16` 帧发布为 `mono16`。
+    *   **条件：** 仅在该话题有订阅者时发布。输出设备原生置信度图时，需将 `enable_depth` 和 `enable_confidence` 同时设为 `true`。
+
 *   `/camera/ir/image_raw`
     *   红外（IR）流的原始图像数据。
 *   `/camera/ir/camera_info`

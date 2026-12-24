@@ -17,6 +17,7 @@
 #include <gtest/gtest.h>
 
 #include <chrono>
+#include <rclcpp/executors/single_threaded_executor.hpp>
 #include <sensor_msgs/msg/compressed_image.hpp>
 #include <thread>
 
@@ -41,9 +42,11 @@ class ImagePublisherPassthroughTest : public testing::Test {
 
   template <typename Predicate>
   bool waitFor(Predicate predicate) {
+    rclcpp::executors::SingleThreadedExecutor executor;
+    executor.add_node(node_);
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
     do {
-      rclcpp::spin_some(node_);
+      executor.spin_some();
       if (predicate()) {
         return true;
       }

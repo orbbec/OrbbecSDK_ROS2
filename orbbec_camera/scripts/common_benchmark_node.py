@@ -109,7 +109,9 @@ def make_stat():
 def estimate_dropped_frames(dt, expected_interval):
     if expected_interval <= 0 or dt <= 1.5 * expected_interval:
         return 0
-    return max(1, int(dt / expected_interval) - 1)
+    # Timestamp jitter can put a three-period gap just below three intervals.
+    # Round to the nearest interval and exclude the frame that arrived.
+    return int(dt / expected_interval + 0.5) - 1
 # ----------------------------------------------
 
 class TopicTracker:

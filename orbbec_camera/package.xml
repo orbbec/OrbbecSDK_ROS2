@@ -37,6 +37,7 @@
   <depend>tf2_msgs</depend>
   <depend>diagnostic_updater</depend>
   <depend>diagnostic_msgs</depend>
+  <depend>magic_enum</depend>
   <depend>libgflags-dev</depend>
   <depend>nlohmann-json-dev</depend>
   <depend>libgoogle-glog-dev</depend>

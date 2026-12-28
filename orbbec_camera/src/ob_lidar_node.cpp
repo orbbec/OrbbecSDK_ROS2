@@ -18,7 +18,11 @@
 #include <rclcpp/rclcpp.hpp>
 #include <thread>
 #include <geometry_msgs/msg/transform_stamped.hpp>
+#if __has_include(<magic_enum/magic_enum.hpp>)
 #include <magic_enum/magic_enum.hpp>
+#else
+#include <magic_enum.hpp>
+#endif
 
 #include "orbbec_camera/utils.h"
 #include <filesystem>

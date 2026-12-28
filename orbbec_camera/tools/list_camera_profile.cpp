@@ -2,7 +2,11 @@
 #include <orbbec_camera/ob_camera_node_driver.h>
 #include <orbbec_camera/ob_camera_node.h>
 #include <orbbec_camera/utils.h>
+#if __has_include(<magic_enum/magic_enum.hpp>)
 #include <magic_enum/magic_enum.hpp>
+#else
+#include <magic_enum.hpp>
+#endif
 #include <chrono>
 #include <cstring>
 #include <iostream>

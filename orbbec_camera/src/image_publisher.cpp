@@ -42,11 +42,11 @@ class FilteredImageTransportPublisher : public image_publisher {
   FilteredImageTransportPublisher(rclcpp::Node& node, const std::string& topic_name,
                                   const rmw_qos_profile_t& qos,
                                   const std::vector<std::string>& excluded_plugins) {
-    // Callback groups can hold weak references to plugin waitables after publisher shutdown.
-    static const auto shared_loader =
-        std::make_shared<pluginlib::ClassLoader<image_transport::PublisherPlugin>>(
-            "image_transport", "image_transport::PublisherPlugin");
-    loader_ = shared_loader;
+    // Executors can retain weak references to plugin waitables after node removal.
+    // Match image_transport's process lifetime so the loader also avoids running
+    // its destructor after class_loader has torn down its registry on Jazzy.
+    static auto* const loader = new pluginlib::ClassLoader<image_transport::PublisherPlugin>(
+        "image_transport", "image_transport::PublisherPlugin");
 #ifdef ORBBEC_IMAGE_TRANSPORT_USES_REQUIRED_INTERFACES
     const auto topic = node.get_node_topics_interface()->resolve_topic_name(topic_name);
 #else
@@ -60,7 +60,7 @@ class FilteredImageTransportPublisher : public image_publisher {
     }
     const auto parameter_name = parameter_base + ".enable_pub_plugins";
     std::vector<std::string> plugins;
-    for (const auto& lookup_name : loader_->getDeclaredClasses()) {
+    for (const auto& lookup_name : loader->getDeclaredClasses()) {
       const auto suffix = lookup_name.rfind("_pub");
       plugins.push_back(suffix == std::string::npos ? lookup_name : lookup_name.substr(0, suffix));
     }
@@ -81,7 +81,7 @@ class FilteredImageTransportPublisher : public image_publisher {
         continue;
       }
       try {
-        auto plugin = loader_->createSharedInstance(name + "_pub");
+        auto plugin = loader->createSharedInstance(name + "_pub");
         // Also exclude aliases that advertise the reserved passthrough topic.
         if (exclude_compressed && plugin->getTransportName() == "compressed") {
           continue;
@@ -124,8 +124,6 @@ class FilteredImageTransportPublisher : public image_publisher {
   }
 
  private:
-  // Plugins must be destroyed before the loader that owns their libraries.
-  std::shared_ptr<pluginlib::ClassLoader<image_transport::PublisherPlugin>> loader_;
   std::vector<std::shared_ptr<image_transport::PublisherPlugin>> plugins_;
 };
 

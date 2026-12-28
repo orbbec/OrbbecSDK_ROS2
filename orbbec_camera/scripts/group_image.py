@@ -1,7 +1,7 @@
 import os
 import shutil
-import re
 from collections import defaultdict
+from decimal import Decimal
 
 image_directory = "/home/orbbec/image/"
 time_diff_threshold = 100
@@ -54,8 +54,11 @@ def copy_images_to_grouped_directory(image_group, index, grouped_image_directory
     ref_image = image_group[0]
 
     for image in image_group:
-        time_diff = int(image[time_domain] - ref_image[time_domain])
-        origin_filename = re.split(r"\.", os.path.basename(image["path"]))[0]
+        # Preserve fractional offsets without float noise at the sync limit.
+        time_diff = Decimal(str(image[time_domain])) - Decimal(str(ref_image[time_domain]))
+        if time_diff == int(time_diff):
+            time_diff = int(time_diff)
+        origin_filename = os.path.splitext(os.path.basename(image["path"]))[0]
         suffix = (
             "_ref"
             if image["serial_no"] == ref_image["serial_no"]
@@ -79,7 +82,7 @@ def group_images_by_time(all_images):
     reference_images = [
         img for img in all_images[reference_serial_no] if img["stream_name"] == "color"
     ]
-    reference_images.sort(key=lambda x: int(x[time_domain]))
+    reference_images.sort(key=lambda x: x[time_domain])
 
     for index, ref_image in enumerate(reference_images):
         image_group = [ref_image]

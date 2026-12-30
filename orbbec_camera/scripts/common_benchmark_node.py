@@ -12,6 +12,11 @@ usage:
                     Monitor multiple cameras: --camera_names camera,camera01
                     Select topics explicitly: --topics color,depth
                     Compressed images and point clouds require full topic names.
+
+    Monitor 30 FPS color and 15 FPS depth without counting normal depth intervals as drops:
+    ros2 run orbbec_camera common_benchmark_node.py --topics color,depth --ideal_fps 30 --topic_fps depth=15
+    Use a full topic for a single camera, e.g. --topic_fps /camera01/depth/image_raw=15.
+    Overrides do not subscribe to additional topics.
 """
 
 import argparse
@@ -90,6 +95,20 @@ def format_duration(seconds):
     if seconds > 0 or not parts:
         parts.append(f"{seconds}s")
     return " ".join(parts)
+
+def parse_topic_fps(value):
+    topic, separator, rate = value.rpartition("=")
+    topic = topic.strip()
+    if not separator or not topic or any(c in topic for c in ",;="):
+        raise argparse.ArgumentTypeError("expected TOPIC=FPS")
+    try:
+        fps = float(rate)
+    except ValueError:
+        raise argparse.ArgumentTypeError("expected a numeric frame rate") from None
+    if not math.isfinite(fps) or fps <= 0:
+        raise argparse.ArgumentTypeError("expected a finite positive frame rate")
+    return topic, fps
+
 
 def parse_camera_names(camera_names):
     if isinstance(camera_names, str):
@@ -191,6 +210,7 @@ class CameraMonitorNode(Node):
         ideal_fps: float = 0.0,
         camera_names=None,
         topics=None,
+        topic_fps=None,
     ):
         super().__init__("camera_monitor_node")
 
@@ -230,6 +250,7 @@ class CameraMonitorNode(Node):
         self.discovery_timer = None
         self.timer = None
         self.requested_streams = self.parse_requested_topics(topics)
+        self.topic_fps = self.resolve_topic_fps(topic_fps or [])
 
         # CSV
         self.csv_file = csv_file
@@ -374,6 +395,18 @@ class CameraMonitorNode(Node):
                 )
             selected[(config["camera_name"], config["topic_id"])] = config
         return selected
+
+    def resolve_topic_fps(self, overrides):
+        """Use the same camera and transport keys as the subscriptions."""
+        rates = {}
+        for selector, fps in overrides:
+            for key, config in self.parse_requested_topics(selector).items():
+                if self.requested_streams and key not in self.requested_streams:
+                    raise ValueError(f"{config['topic_name']} is not selected by --topics")
+                if key in rates:
+                    raise ValueError(f"Duplicate --topic_fps for {config['topic_name']}")
+                rates[key] = fps
+        return rates
 
     def find_published_image_streams(self):
         published_streams = {}
@@ -531,7 +564,7 @@ class CameraMonitorNode(Node):
         delay_ms = tracker.on_msg(
             msg.header,
             ros_receive_time,
-            self.ideal_fps,
+            self.topic_fps.get((camera_name, topic_id), self.ideal_fps),
         )
 
         if delay_ms is not None:
@@ -752,6 +785,14 @@ def main(argv=None):
             "otherwise it is learned from image timestamps."
         ),
     )
+    parser.add_argument(
+        "--topic_fps", action="append", type=parse_topic_fps, metavar="TOPIC=FPS",
+        help=(
+            "Override --ideal_fps for a raw stream on all cameras (depth=15) or a "
+            "full topic (/camera/color/image_raw=30). Repeat for different topics. "
+            "Other streams retain --ideal_fps or learn their own interval."
+        ),
+    )
     parser.add_argument("--camera_names", type=str, default="camera", help="Comma-separated camera namespaces, e.g., camera,camera01,camera02.")
     parser.add_argument(
         "--topics",
@@ -774,6 +815,7 @@ def main(argv=None):
         ideal_fps=cli_args.ideal_fps,
         camera_names=cli_args.camera_names,
         topics=cli_args.topics,
+        topic_fps=cli_args.topic_fps,
     )
 
     try:

@@ -7,6 +7,30 @@ from orbbec_camera.scripts import common_benchmark_node as benchmark
 
 
 class BenchmarkArgumentsTest(unittest.TestCase):
+    def test_invalid_topic_fps_fails_before_ros_initialization(self):
+        for value in ("depth", "=15", "depth=", "depth=0", "depth=-1",
+                      "color=fast", "color=nan", "color=inf"):
+            with self.subTest(value=value), patch.object(benchmark, "rclpy") as ros, \
+                    patch.object(benchmark, "CameraMonitorNode") as node:
+                error = io.StringIO()
+                with redirect_stderr(error), self.assertRaises(SystemExit) as result:
+                    benchmark.main(["--topic_fps", value])
+                self.assertEqual(result.exception.code, 2)
+                self.assertIn("--topic_fps", error.getvalue())
+                ros.init.assert_not_called()
+                node.assert_not_called()
+
+    def test_topic_rates_are_independent_of_topic_selection(self):
+        with patch.object(benchmark, "rclpy"), patch.object(benchmark, "CameraMonitorNode") as node:
+            benchmark.main(["--ideal_fps", "30", "--topic_fps", "depth=15",
+                            "--topic_fps", "/camera/color/image_raw/compressed=7.5"])
+            args = node.call_args.kwargs
+            self.assertEqual(args["topics"], "")
+            self.assertEqual(args["ideal_fps"], 30)
+            self.assertEqual(args["topic_fps"], [
+                ("depth", 15), ("/camera/color/image_raw/compressed", 7.5)
+            ])
+
     def test_invalid_duration_fails_before_ros_initialization(self):
         for value in ("nan", "inf", "1e308d", "broken", "-1", "0"):
             with self.subTest(value=value), patch.object(benchmark, "rclpy") as ros, \

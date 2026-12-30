@@ -221,6 +221,7 @@ class CameraMonitorNode(Node):
                 "trackers": {},
             }
 
+        self._camera_processes = {}
         self.total_cpu_stats = make_stat()
         self.total_ram_stats = make_stat()
         self.topic_subscriptions = {}
@@ -470,9 +471,12 @@ class CameraMonitorNode(Node):
     def get_camera_stats(self):
         found = self.find_camera_nodes()
         camera_stats = {}
-        total_cpu = 0.0
-        total_ram = 0.0
-        total_proc_count = 0
+        # children() returns fresh wrappers. cpu_percent(None) needs the same
+        # instance between polls. Process identity includes the creation time.
+        previous = self._camera_processes
+        self._camera_processes = {}
+        samples = {}
+        cpu_count = psutil.cpu_count() or 1
 
         for camera_name, root_procs in found.items():
             if not root_procs:
@@ -492,19 +496,28 @@ class CameraMonitorNode(Node):
                     continue
 
             try:
-                cpu = sum((p.cpu_percent(interval=None) for p in procs)) / max(1, psutil.cpu_count())
-                mem_bytes = sum((p.memory_info().rss for p in procs))
-                mem_mb = mem_bytes / (1024 * 1024)
+                for proc in procs:
+                    if proc not in samples:
+                        sampler = previous.get(proc, proc)
+                        samples[proc] = (
+                            sampler.cpu_percent(interval=None) / cpu_count,
+                            sampler.memory_info().rss / (1024 * 1024),
+                        )
+                        self._camera_processes[sampler] = sampler
+
+                cpu = sum(samples[p][0] for p in procs)
+                mem_mb = sum(samples[p][1] for p in procs)
                 root_names = ", ".join(f"{p.name()}[{p.pid}]" for p in root_procs)
                 if len(procs) > len(root_procs):
                     root_names = f"{root_names} + {len(procs) - len(root_procs)} child"
                 camera_stats[camera_name] = (cpu, mem_mb, root_names)
-                total_cpu += cpu
-                total_ram += mem_mb
-                total_proc_count += len(procs)
             except Exception:
                 camera_stats[camera_name] = (0.0, 0.0, "Error")
 
+        # A shared worker contributes to each camera but only once to the total.
+        total_cpu = sum((cpu for cpu, _ in samples.values()), 0.0)
+        total_ram = sum((ram for _, ram in samples.values()), 0.0)
+        total_proc_count = len(samples)
         total_node_name = f"{total_proc_count} matched process(es)" if total_proc_count > 0 else "Not Found"
         return camera_stats, total_cpu, total_ram, total_node_name
 

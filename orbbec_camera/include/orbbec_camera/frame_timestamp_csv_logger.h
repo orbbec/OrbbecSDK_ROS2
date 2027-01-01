@@ -21,7 +21,16 @@ namespace orbbec_camera {
 
 class FrameTimestampCsvLogger {
  public:
-  enum class OutputMode { SYNCED, COLOR, LEFT_COLOR, RIGHT_COLOR, DEPTH, LEFT_IR, RIGHT_IR };
+  enum class OutputMode {
+    SYNCED,
+    COLOR,
+    LEFT_COLOR,
+    RIGHT_COLOR,
+    DEPTH,
+    LEFT_IR,
+    RIGHT_IR,
+    CONFIDENCE
+  };
 
   FrameTimestampCsvLogger(bool drop_log_enabled, const std::string &csv_file_path,
                           OutputMode output_mode, rclcpp::Logger logger);

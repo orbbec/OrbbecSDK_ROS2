@@ -46,6 +46,8 @@ std::optional<FrameTimestampCsvLogger::OutputMode> outputModeForStream(OBStreamT
       return OutputMode::LEFT_IR;
     case OB_STREAM_IR_RIGHT:
       return OutputMode::RIGHT_IR;
+    case OB_STREAM_CONFIDENCE:
+      return OutputMode::CONFIDENCE;
     default:
       return std::nullopt;
   }
@@ -66,6 +68,8 @@ const char *outputModeName(FrameTimestampCsvLogger::OutputMode output_mode) {
       return "left_ir";
     case OutputMode::RIGHT_IR:
       return "right_ir";
+    case OutputMode::CONFIDENCE:
+      return "confidence";
     case OutputMode::SYNCED:
       return "synced";
   }

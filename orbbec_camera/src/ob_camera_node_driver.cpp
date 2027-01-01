@@ -16,9 +16,6 @@
 
 #include "orbbec_camera/ob_camera_node_driver.h"
 #include "orbbec_camera/utils.h"
-#include <fcntl.h>
-#include <semaphore.h>
-#include <sys/shm.h>
 #include <ament_index_cpp/get_package_prefix.hpp>
 #if __has_include(<ament_index_cpp/get_package_share_path.hpp>)
 #include <ament_index_cpp/get_package_share_path.hpp>
@@ -36,7 +33,6 @@
 #endif
 #include <rcutils/logging.h>
 #include <csignal>
-#include <sys/mman.h>
 #include <unistd.h>
 #include <filesystem>
 #include <atomic>
@@ -45,11 +41,13 @@
 #include <iomanip>  // For std::put_time
 #include <malloc.h>
 #include <sstream>
+#include <vector>
 
 std::string g_camera_name = "orbbec_camera";  // Assuming this is declared elsewhere
 std::string g_time_domain = "global";         // Assuming this is declared elsewhere
 namespace {
 constexpr auto kStreamStartDelayAfterReconnect = std::chrono::seconds(5);
+constexpr auto kRebootConnectionWait = std::chrono::seconds(15);
 
 std::filesystem::path getPackageSharePath(const std::string &package_name) {
 #ifdef ORBBEC_AMENT_INDEX_USES_FILESYSTEM_PATHS
@@ -268,11 +266,6 @@ OBCameraNodeDriver::~OBCameraNodeDriver() {
     }
   }
 
-  if (orb_device_lock_shm_fd_ != -1) {
-    close(orb_device_lock_shm_fd_);
-    orb_device_lock_shm_fd_ = -1;
-  }
-  shm_unlink(ORB_DEFAULT_LOCK_NAME.c_str());
   clearGlobalImageTransportPublishers(*this);
 }
 
@@ -360,33 +353,12 @@ void OBCameraNodeDriver::init() {
   double time_sync_period = declare_parameter<double>("time_sync_period", 60.0);
   time_sync_period_ = std::chrono::milliseconds((int)(time_sync_period * 1000));
   g_time_domain = declare_parameter<std::string>("time_domain", g_time_domain);
-  orb_device_lock_shm_fd_ = shm_open(ORB_DEFAULT_LOCK_NAME.c_str(), O_CREAT | O_RDWR, 0666);
-  if (orb_device_lock_shm_fd_ < 0) {
-    RCLCPP_ERROR_STREAM(logger_, "Failed to open shared memory " << ORB_DEFAULT_LOCK_NAME);
-    return;
-  }
-  int ret = ftruncate(orb_device_lock_shm_fd_, sizeof(pthread_mutex_t));
-  if (ret < 0) {
-    RCLCPP_ERROR_STREAM(logger_, "Failed to truncate shared memory " << ORB_DEFAULT_LOCK_NAME);
-    return;
-  }
-  orb_device_lock_shm_addr_ =
-      static_cast<uint8_t *>(mmap(NULL, sizeof(pthread_mutex_t), PROT_READ | PROT_WRITE, MAP_SHARED,
-                                  orb_device_lock_shm_fd_, 0));
-  if (orb_device_lock_shm_addr_ == MAP_FAILED) {
-    RCLCPP_ERROR_STREAM(logger_, "Failed to map shared memory " << ORB_DEFAULT_LOCK_NAME);
-    return;
-  }
   reboot_device_srv_ = this->create_service<std_srvs::srv::Empty>(
       "reboot_device", std::bind(&OBCameraNodeDriver::rebootDeviceCallback, this,
                                  std::placeholders::_1, std::placeholders::_2));
   set_bag_recording_srv_ = this->create_service<orbbec_camera_msgs::srv::SetBagRecording>(
       "set_bag_recording", std::bind(&OBCameraNodeDriver::setBagRecordingCallback, this,
                                      std::placeholders::_1, std::placeholders::_2));
-  pthread_mutexattr_init(&orb_device_lock_attr_);
-  pthread_mutexattr_setpshared(&orb_device_lock_attr_, PTHREAD_PROCESS_SHARED);
-  orb_device_lock_ = (pthread_mutex_t *)orb_device_lock_shm_addr_;
-  pthread_mutex_init(orb_device_lock_, &orb_device_lock_attr_);
   is_alive_.store(true);
   // Initialize the reset device completion time to allow immediate device connection on startup
   last_reset_device_completion_time_ = std::chrono::steady_clock::now() - std::chrono::seconds(10);
@@ -492,6 +464,8 @@ void OBCameraNodeDriver::onDeviceDisconnected(const std::shared_ptr<ob::DeviceLi
   }
   RCLCPP_INFO_STREAM(logger_, "onDeviceDisconnected called");
 
+  std::unique_lock<decltype(reset_device_mutex_)> reset_device_lock(reset_device_mutex_);
+
   // Check if device connection/initialization is in progress
   if (device_connecting_.load()) {
     RCLCPP_INFO_STREAM(logger_,
@@ -499,8 +473,6 @@ void OBCameraNodeDriver::onDeviceDisconnected(const std::shared_ptr<ob::DeviceLi
                        "ignoring disconnect event");
     return;
   }
-
-  std::unique_lock<decltype(reset_device_mutex_)> reset_device_lock(reset_device_mutex_);
 
   std::lock_guard<decltype(device_lock_)> lock(device_lock_);
 
@@ -615,16 +587,16 @@ void OBCameraNodeDriver::resetDevice() {
       std::unique_lock<decltype(reset_device_mutex_)> lock(reset_device_mutex_);
       // Use a timeout to make the wait interruptible
       auto timeout = std::chrono::milliseconds(1000);
-      bool notified = reset_device_cond_.wait_for(
-          lock, timeout, [this]() { return !is_alive_ || !rclcpp::ok() || reset_device_flag_; });
+      bool notified = reset_device_cond_.wait_for(lock, timeout, [this]() {
+        return !is_alive_ || !rclcpp::ok() || (reset_device_flag_ && !device_connecting_);
+      });
 
       // Check if we should exit due to shutdown
       if (!is_alive_ || !rclcpp::ok()) {
         break;
       }
 
-      // If not notified by reset flag, continue waiting
-      if (!notified || !reset_device_flag_) {
+      if (!notified) {
         continue;
       }
 
@@ -643,7 +615,6 @@ void OBCameraNodeDriver::resetDevice() {
       {
         // Mark device as disconnected immediately to prevent other threads from accessing it
         device_connected_ = false;
-        device_connecting_ = false;  // Clear connecting flag
 
         // Stop recording before tearing down the pipeline so the bag file is finalized
         if (record_device_) {
@@ -906,49 +877,45 @@ void OBCameraNodeDriver::rebootDeviceCallback(
   malloc_trim(0);
   RCLCPP_INFO(logger_, "Reboot device service called");
 
-  struct timespec timeout;
-  clock_gettime(CLOCK_REALTIME, &timeout);
-  timeout.tv_sec += 15;
-
-  int lock_result = pthread_mutex_timedlock(orb_device_lock_, &timeout);
-  if (lock_result != 0) {
-    RCLCPP_WARN(logger_, "Failed to acquire process lock for reboot: %s", strerror(lock_result));
-    return;
-  }
-
-  std::shared_ptr<int> process_lock_guard(
-      nullptr, [this](int *) { pthread_mutex_unlock(orb_device_lock_); });
-
   try {
     std::unique_lock<decltype(reset_device_mutex_)> reset_lock(reset_device_mutex_);
-    reset_device_flag_ = true;
-    {
-      std::lock_guard<decltype(device_lock_)> device_lock(device_lock_);
-
-      if (!device_connected_ || (!ob_camera_node_ && !ob_lidar_node_)) {
-        RCLCPP_INFO(logger_, "Device not connected");
-        reset_device_flag_ = false;
-      } else {
-        std::string current_device_uid = device_unique_id_;
-        RCLCPP_INFO_STREAM(logger_, "Rebooting device with UID: " << current_device_uid);
-        delay_stream_start_after_reconnect_ = true;
-        if (ob_lidar_node_) {
-          ob_lidar_node_->rebootDevice();
-        } else if (ob_camera_node_) {
-          ob_camera_node_->rebootDevice();
-        }
+    if (device_connecting_) {
+      RCLCPP_INFO(logger_, "Device connection in progress, waiting before reboot");
+      if (!reset_device_cond_.wait_for(reset_lock, kRebootConnectionWait, [this]() {
+            return !device_connecting_ || !is_alive_ || !rclcpp::ok();
+          })) {
+        RCLCPP_WARN(logger_, "Timed out waiting for device connection before reboot");
+        return;
       }
     }
+    if (!is_alive_ || !rclcpp::ok()) {
+      return;
+    }
     if (reset_device_flag_) {
-      RCLCPP_INFO(logger_, "Device reboot initiated, waiting for reconnection");
+      RCLCPP_INFO(logger_, "Device reset already in progress");
+      return;
     }
 
+    std::lock_guard<decltype(device_lock_)> device_lock(device_lock_);
+    if (!device_connected_ || (!ob_camera_node_ && !ob_lidar_node_)) {
+      RCLCPP_INFO(logger_, "Device not connected");
+      return;
+    }
+
+    reset_device_flag_ = true;
+    RCLCPP_INFO_STREAM(logger_, "Rebooting device with UID: " << device_unique_id_);
+    delay_stream_start_after_reconnect_ = true;
+    if (ob_lidar_node_) {
+      ob_lidar_node_->rebootDevice();
+    } else {
+      ob_camera_node_->rebootDevice();
+    }
+    RCLCPP_INFO(logger_, "Device reboot initiated, waiting for reconnection");
   } catch (std::exception &e) {
     RCLCPP_ERROR_STREAM(logger_, "Failed to reboot device: " << e.what());
   } catch (...) {
     RCLCPP_ERROR_STREAM(logger_, "Failed to reboot device: unknown error");
   }
-  process_lock_guard.reset();
   if (reset_device_flag_) {
     reset_device_cond_.notify_all();
   }
@@ -986,36 +953,60 @@ std::shared_ptr<ob::Device> OBCameraNodeDriver::selectDevice(
 
 std::shared_ptr<ob::Device> OBCameraNodeDriver::selectDeviceBySerialNumber(
     const std::shared_ptr<ob::DeviceList> &list, const std::string &serial_number) {
-  std::string lower_sn;
-  std::transform(serial_number.begin(), serial_number.end(), std::back_inserter(lower_sn),
-                 [](auto ch) { return isalpha(ch) ? tolower(ch) : static_cast<int>(ch); });
-  for (size_t i = 0; i < list->getCount(); i++) {
-    RCLCPP_DEBUG_STREAM_THROTTLE(logger_, *get_clock(), 5000,
-                                 "Selecting device by serial number: " << serial_number);
+  RCLCPP_DEBUG_STREAM_THROTTLE(logger_, *get_clock(), 5000,
+                               "Selecting device by serial number: " << serial_number);
+  std::vector<uint32_t> openni_without_serial;
+  const auto count = list->getCount();
+  for (uint32_t i = 0; i < count; ++i) {
     std::lock_guard<decltype(device_lock_)> lock(device_lock_);
+    bool is_openni = false;
+    bool matched = false;
     try {
-      auto pid = list->getPid(i);
-      if (isOpenNIDevice(pid)) {
-        // openNI device
-        auto device = list->getDevice(i);
-        auto device_info = device->getDeviceInfo();
-        if (device_info->getSerialNumber() == serial_number) {
-          RCLCPP_INFO_STREAM_THROTTLE(
-              logger_, *get_clock(), 5000,
-              "Matched device serial number: " << device_info->getSerialNumber());
-          return device;
-        }
-      } else {
-        std::string sn = list->getSerialNumber(i);
+      is_openni = isOpenNIDevice(list->getPid(i));
+      const char *sn = list->getSerialNumber(i);
+      if (sn && *sn) {
         RCLCPP_DEBUG_STREAM_THROTTLE(logger_, *get_clock(), 5000,
                                      "Checking device serial number: " << sn);
-        if (sn == serial_number) {
-          RCLCPP_INFO_STREAM_THROTTLE(logger_, *get_clock(), 5000,
-                                      "Matched device serial number: " << sn);
-          return list->getDevice(i, device_access_mode_);
+        if (serial_number != sn) {
+          continue;
         }
+        matched = true;
+        RCLCPP_INFO_STREAM_THROTTLE(logger_, *get_clock(), 5000,
+                                    "Matched device serial number: " << sn);
+        return list->getDevice(i, is_openni ? OB_DEVICE_DEFAULT_ACCESS : device_access_mode_);
       }
-    } catch (ob::Error &e) {
+    } catch (const ob::Error &e) {
+      RCLCPP_ERROR_STREAM_THROTTLE(
+          logger_, *get_clock(), 5000,
+          "Failed to get device info " << orbbec_camera::formatObErrorWithStatus(e));
+    } catch (const std::exception &e) {
+      RCLCPP_ERROR_STREAM_THROTTLE(logger_, *get_clock(), 5000,
+                                   "Failed to get device info " << e.what());
+    } catch (...) {
+      RCLCPP_ERROR_STREAM_THROTTLE(logger_, *get_clock(), 5000, "Failed to get device info");
+    }
+    if (matched) {
+      return nullptr;
+    }
+    if (is_openni) {
+      openni_without_serial.push_back(i);
+    }
+  }
+
+  // Fall back to opening only OpenNI devices whose serial could not be read from the list.
+  for (const auto index : openni_without_serial) {
+    std::lock_guard<decltype(device_lock_)> lock(device_lock_);
+    try {
+      RCLCPP_DEBUG_STREAM(logger_, "Reading serial number from OpenNI device at index " << index);
+      auto device = list->getDevice(index);
+      auto device_info = device->getDeviceInfo();
+      const char *sn = device_info->getSerialNumber();
+      if (sn && serial_number == sn) {
+        RCLCPP_INFO_STREAM_THROTTLE(logger_, *get_clock(), 5000,
+                                    "Matched device serial number: " << sn);
+        return device;
+      }
+    } catch (const ob::Error &e) {
       RCLCPP_ERROR_STREAM_THROTTLE(
           logger_, *get_clock(), 5000,
           "Failed to get device info " << orbbec_camera::formatObErrorWithStatus(e));
@@ -1416,22 +1407,35 @@ bool OBCameraNodeDriver::applyForceIpConfig() {
   return force_ip_success_;
 }
 
+bool OBCameraNodeDriver::tryBeginDeviceConnection() {
+  std::lock_guard<decltype(reset_device_mutex_)> lock(reset_device_mutex_);
+  if (!is_alive_ || !rclcpp::ok() || reset_device_flag_ || device_connected_ ||
+      device_connecting_ || stream_configuration_error_) {
+    return false;
+  }
+  device_connecting_ = true;
+  return true;
+}
+
+void OBCameraNodeDriver::finishDeviceConnection() {
+  {
+    std::lock_guard<decltype(reset_device_mutex_)> lock(reset_device_mutex_);
+    device_connecting_ = false;
+    RCLCPP_DEBUG(logger_, "Device connection attempt finished");
+  }
+  reset_device_cond_.notify_all();
+}
+
 void OBCameraNodeDriver::connectNetDevice(const std::string &net_device_ip, int net_device_port) {
   if (net_device_ip.empty() || net_device_port == 0) {
     RCLCPP_ERROR_STREAM(logger_, "Invalid net device ip or port");
     return;
   }
 
-  // Check if already connecting
-  bool expected = false;
-  if (!device_connecting_.compare_exchange_strong(expected, true)) {
-    RCLCPP_DEBUG_STREAM(logger_, "connectNetDevice: connection already in progress");
+  if (!tryBeginDeviceConnection()) {
     return;
   }
-
-  // Use RAII to ensure connecting flag is cleared
-  std::shared_ptr<int> connecting_guard(nullptr,
-                                        [this](int *) { device_connecting_.store(false); });
+  std::shared_ptr<int> connecting_guard(nullptr, [this](int *) { finishDeviceConnection(); });
 
   std::this_thread::sleep_for(std::chrono::milliseconds(connection_delay_));
   try {
@@ -1465,22 +1469,10 @@ void OBCameraNodeDriver::connectNetDevice(const std::string &net_device_ip, int 
 }
 
 void OBCameraNodeDriver::startDevice(const std::shared_ptr<ob::DeviceList> &list) {
-  if (device_connected_.load() || stream_configuration_error_.load()) {
+  if (!tryBeginDeviceConnection()) {
     return;
   }
-
-  // Try to set connecting flag atomically
-  bool expected = false;
-  if (!device_connecting_.compare_exchange_strong(expected, true)) {
-    RCLCPP_DEBUG_STREAM(logger_, "startDevice: connection already in progress by another thread");
-    return;
-  }
-
-  // Use RAII to ensure connecting flag is cleared
-  std::shared_ptr<int> connecting_guard(nullptr, [this](int *) {
-    device_connecting_.store(false);
-    RCLCPP_DEBUG_STREAM(logger_, "startDevice: connecting flag cleared");
-  });
+  std::shared_ptr<int> connecting_guard(nullptr, [this](int *) { finishDeviceConnection(); });
 
   if (list->getCount() == 0) {
     RCLCPP_WARN(logger_, "No device found");
@@ -1494,32 +1486,7 @@ void OBCameraNodeDriver::startDevice(const std::shared_ptr<ob::DeviceList> &list
     device_.reset();
   }
   std::this_thread::sleep_for(std::chrono::milliseconds(connection_delay_));
-  int try_lock_count = 0;
-  int max_try_lock_count = 5;
 
-  while (try_lock_count < max_try_lock_count) {
-    int try_lock_result = pthread_mutex_trylock(orb_device_lock_);
-
-    if (try_lock_result == 0) {
-      // success get lock,break
-      break;
-    } else if (try_lock_result == EBUSY) {
-      RCLCPP_WARN_STREAM(logger_, "Device lock is held by another process, waiting 100ms");
-      std::this_thread::sleep_for(std::chrono::milliseconds(100));
-    } else {
-      RCLCPP_ERROR_STREAM(logger_, "Failed to lock orb_device_lock_");
-      return;  // Not EBUSY, return
-    }
-
-    try_lock_count++;
-  }
-  if (try_lock_count >= max_try_lock_count) {
-    RCLCPP_ERROR_STREAM(logger_, "Failed to lock orb_device_lock_");
-    return;
-  }
-
-  std::shared_ptr<int> lock_holder(nullptr,
-                                   [this](int *) { pthread_mutex_unlock(orb_device_lock_); });
   bool start_device_failed = false;
   try {
     auto start_time = std::chrono::high_resolution_clock::now();
@@ -1560,11 +1527,8 @@ void OBCameraNodeDriver::startDevice(const std::shared_ptr<ob::DeviceList> &list
   }
   if (start_device_failed) {
     device_connected_ = false;
-    {
-      std::unique_lock<decltype(reset_device_mutex_)> reset_device_lock(reset_device_mutex_);
-      reset_device_flag_ = true;
-    }
-    reset_device_cond_.notify_all();
+    std::lock_guard<decltype(reset_device_mutex_)> reset_device_lock(reset_device_mutex_);
+    reset_device_flag_ = true;
   }
 }
 OBDeviceAccessMode OBCameraNodeDriver::stringToAccessMode(const std::string &mode_str) {

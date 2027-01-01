@@ -15,6 +15,7 @@ usage:
 """
 
 import argparse
+import math
 import sys
 import rclpy
 from rclpy.node import Node
@@ -109,7 +110,9 @@ def make_stat():
 def estimate_dropped_frames(dt, expected_interval):
     if expected_interval <= 0 or dt <= 1.5 * expected_interval:
         return 0
-    return max(1, int(dt / expected_interval) - 1)
+    # Timestamp jitter can put a three-period gap just below three intervals.
+    # Round to the nearest interval and exclude the frame that arrived.
+    return int(dt / expected_interval + 0.5) - 1
 # ----------------------------------------------
 
 class TopicTracker:
@@ -738,7 +741,7 @@ def main(argv=None):
         epilog=f"Documentation: {DOCUMENTATION_URL}",
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    parser.add_argument("--run_time", type=str, default="10s", help="Total run time for monitoring, e.g., 10s, 5m, 1h.")
+    parser.add_argument("--run_time", type=parse_duration, default="10s", help="Total run time for monitoring, e.g., 10s, 5m, 1h.")
     parser.add_argument("--csv_file", type=str, default="camera_monitor_log.csv")
     parser.add_argument(
         "--ideal_fps",
@@ -761,10 +764,12 @@ def main(argv=None):
     )
     cli_args, _ = parser.parse_known_args(argv)
 
+    if not math.isfinite(cli_args.run_time) or cli_args.run_time <= 0:
+        parser.error("--run_time must be a finite positive duration")
+
     rclpy.init(args=argv)
-    run_time = parse_duration(cli_args.run_time)
     node = CameraMonitorNode(
-        run_time,
+        cli_args.run_time,
         cli_args.csv_file,
         ideal_fps=cli_args.ideal_fps,
         camera_names=cli_args.camera_names,

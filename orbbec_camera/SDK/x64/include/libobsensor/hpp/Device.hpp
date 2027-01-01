@@ -1095,6 +1095,52 @@ public:
         updateFirmwareFromData(firmwareData, firmwareDataSize, callback, async);
     }
 
+    /**
+     * @brief Set the stereo model type.
+     *
+     * @param[in] modelType The stereo model type.
+     * @note Stop the stereo session before changing this setting. It takes effect on the next prepare.
+     */
+    void setStereoModel(OBStereoModelType modelType) const {
+        ob_error *error = nullptr;
+        ob_device_set_stereo_model(impl_, modelType, &error);
+        Error::handle(&error);
+    }
+
+    /**
+     * @brief Get the stereo model type.
+     * @return The stereo model type.
+     */
+    OBStereoModelType getStereoModelType() const {
+        ob_error *error = nullptr;
+        auto      modelType = ob_device_get_stereo_model_type(impl_, &error);
+        Error::handle(&error);
+        return modelType;
+    }
+
+    /**
+     * @brief Set the stereo rectification mode.
+     *
+     * @param[in] mode The stereo rectification mode.
+     * @note Stop the stereo session before changing this setting. It takes effect on the next prepare.
+     */
+    void setStereoRectifyMode(OBStereoRectifyMode mode) const {
+        ob_error *error = nullptr;
+        ob_device_set_stereo_rectify_mode(impl_, mode, &error);
+        Error::handle(&error);
+    }
+
+    /**
+     * @brief Get the stereo rectification mode.
+     * @return The stereo rectification mode.
+     */
+    OBStereoRectifyMode getStereoRectifyMode() const {
+        ob_error *error = nullptr;
+        auto      mode = ob_device_get_stereo_rectify_mode(impl_, &error);
+        Error::handle(&error);
+        return mode;
+    }
+
     std::shared_ptr<CameraParamList> getCalibrationCameraParamList() {
         ob_error *error = nullptr;
         auto      impl  = ob_device_get_calibration_camera_param_list(impl_, &error);

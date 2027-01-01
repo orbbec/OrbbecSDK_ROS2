@@ -25,6 +25,7 @@
 #include <cctype>
 #include <cmath>
 #include <cstdlib>
+#include <cstring>
 #include <queue>
 #include <unordered_map>
 #include <unordered_set>
@@ -102,6 +103,45 @@ const std::unordered_map<OBFormat, OBConvertFormat> &enhancedDepthColorFormatMap
 
 bool isEnhancedDepthColorFormatSupported(OBFormat format) {
   return format == OB_FORMAT_RGB || enhancedDepthColorFormatMap().count(format) > 0;
+}
+
+bool isP257GColorStream(uint32_t pid, const stream_index_pair &stream) {
+  return pid == PHYSIS_257G_PID &&
+         (stream == COLOR || stream == COLOR_LEFT || stream == COLOR_RIGHT);
+}
+
+bool isPhysisRawColor(uint32_t pid, OBFrameType type, OBFormat format) {
+  if ((pid == PHYSIS_257G_PID && (type == OB_FRAME_COLOR_LEFT || type == OB_FRAME_COLOR_RIGHT)) ||
+      (pid == PHYSIS_157G_PID && type == OB_FRAME_COLOR)) {
+    return format == OB_FORMAT_RW10 || format == OB_FORMAT_Y10 || format == OB_FORMAT_RW16;
+  }
+  return false;
+}
+
+bool convertUnpackedRaw10ToMono8(const uint8_t *data, size_t data_size, int width, int height,
+                                 cv::Mat &image) {
+  if (!data || width <= 0 || height <= 0) {
+    return false;
+  }
+  const size_t row_bytes = static_cast<size_t>(width) * sizeof(uint16_t);
+  const size_t rows = static_cast<size_t>(height);
+  if (data_size / rows < row_bytes) {
+    return false;
+  }
+  // Match the SDK/Viewer row-padding convention and ignore incomplete trailing data.
+  const size_t stride = data_size % rows == 0 ? data_size / rows : row_bytes;
+  image.create(height, width, CV_8UC1);
+  for (int y = 0; y < height; ++y) {
+    const auto *row = data + static_cast<size_t>(y) * stride;
+    auto *dst = image.ptr<uint8_t>(y);
+    for (int x = 0; x < width; ++x) {
+      uint16_t sample;
+      std::memcpy(&sample, row + static_cast<size_t>(x) * sizeof(sample), sizeof(sample));
+      const uint32_t raw10 = sample & 0x03ffu;
+      dst[x] = static_cast<uint8_t>((raw10 * 255u + 511u) / 1023u);
+    }
+  }
+  return true;
 }
 
 std::filesystem::path resolveConfigJsonFilePath(const std::string &file_path) {
@@ -763,6 +803,7 @@ OBCameraNode::OBCameraNode(rclcpp::Node *node, std::shared_ptr<ob::Device> devic
     timestamp_config.depth_enabled = enable_stream_[DEPTH];
     timestamp_config.left_ir_enabled = enable_stream_[INFRA1];
     timestamp_config.right_ir_enabled = enable_stream_[INFRA2];
+    timestamp_config.confidence_supported = enable_sdk_confidence_ || isLingBotSupportedPID(pid_);
     timestamp_config.imu_sync_enabled = enable_sync_output_accel_gyro_;
     timestamp_config.accel_enabled = enable_stream_[ACCEL];
     timestamp_config.gyro_enabled = enable_stream_[GYRO];
@@ -880,11 +921,12 @@ void OBCameraNode::clean() noexcept {
     RCLCPP_DEBUG_STREAM(logger_, "Exception while stopping tf thread");
   }
 
-  RCLCPP_DEBUG_STREAM(logger_, "Stop color frame thread");
+  RCLCPP_DEBUG_STREAM(logger_, "Stop frame threads");
   try {
+    stopPointCloudThread();
     stopColorFrameThreads();
   } catch (...) {
-    RCLCPP_DEBUG_STREAM(logger_, "Exception while stopping color frame thread");
+    RCLCPP_DEBUG_STREAM(logger_, "Exception while stopping frame threads");
   }
 
   RCLCPP_DEBUG_STREAM(logger_, "stop streams");
@@ -941,6 +983,142 @@ void OBCameraNode::clean() noexcept {
 
   RCLCPP_DEBUG_STREAM(logger_, "OBCameraNode cleanup complete");
   cleaning_.store(false);
+}
+
+void OBCameraNode::setupPhysisDepth() {
+  const auto model_name = lowerParameterValue(stereo_model_type_);
+  const auto rectify_name = lowerParameterValue(stereo_rectify_mode_);
+  const auto depth_mode = lowerParameterValue(disparity_to_depth_mode_);
+  static const std::map<std::string, OBStereoModelType> models{{"small", OB_STEREO_MODEL_SMALL},
+                                                               {"medium", OB_STEREO_MODEL_MEDIUM},
+                                                               {"large", OB_STEREO_MODEL_LARGE}};
+  static const std::map<std::string, OBStereoRectifyMode> rectify_modes{
+      {"crop", OB_STEREO_RECTIFY_MODE_CROP}, {"preserve", OB_STEREO_RECTIFY_MODE_PRESERVE}};
+  const auto model = models.find(model_name);
+  const auto rectify = rectify_modes.find(rectify_name);
+  if (!model_name.empty() && model == models.end()) {
+    throw StreamConfigurationError("P257G stereo_model_type must be small, medium, large or empty");
+  }
+  if (!rectify_name.empty() && rectify == rectify_modes.end()) {
+    throw StreamConfigurationError("P257G stereo_rectify_mode must be crop, preserve or empty");
+  }
+  if (!depth_mode.empty() && depth_mode != "sw" && depth_mode != "disable") {
+    throw StreamConfigurationError("P257G disparity_to_depth_mode must be SW, disable or empty");
+  }
+
+  constexpr auto depth_property = OB_PROP_SDK_DISPARITY_TO_DEPTH_BOOL;
+  constexpr auto threshold_property = OB_PROP_CONFIDENCE_STREAM_FILTER_THRESHOLD_INT;
+  try {
+    if (confidence_threshold_ != -1) {
+      const auto range = device_->getIntPropertyRange(threshold_property);
+      if (confidence_threshold_ < range.min || confidence_threshold_ > range.max ||
+          (range.step > 0 && (confidence_threshold_ - range.min) % range.step != 0)) {
+        throw StreamConfigurationError(
+            "P257G confidence_threshold must be in [" + std::to_string(range.min) + ", " +
+            std::to_string(range.max) + "] with SDK step " + std::to_string(range.step));
+      }
+    }
+
+    if (model != models.end()) {
+      device_->setStereoModel(model->second);
+      if (device_->getStereoModelType() != model->second) {
+        throw StreamConfigurationError("P257G stereo_model_type readback does not match " +
+                                       model_name);
+      }
+      RCLCPP_INFO_STREAM(logger_, "P257G stereo_model_type: " << model_name);
+    }
+    if (rectify != rectify_modes.end()) {
+      device_->setStereoRectifyMode(rectify->second);
+      if (device_->getStereoRectifyMode() != rectify->second) {
+        throw StreamConfigurationError("P257G stereo_rectify_mode readback does not match " +
+                                       rectify_name);
+      }
+      RCLCPP_INFO_STREAM(logger_, "P257G stereo_rectify_mode: " << rectify_name);
+    }
+    if (confidence_threshold_ != -1) {
+      device_->setIntProperty(threshold_property, confidence_threshold_);
+      if (device_->getIntProperty(threshold_property) != confidence_threshold_) {
+        throw StreamConfigurationError(
+            "P257G confidence_threshold readback does not match request");
+      }
+      RCLCPP_INFO_STREAM(logger_, "P257G confidence_threshold: " << confidence_threshold_);
+    }
+
+    if (!depth_mode.empty()) {
+      device_->setBoolProperty(depth_property, depth_mode == "sw");
+    }
+    const bool metric_depth = device_->getBoolProperty(depth_property);
+    if (!depth_mode.empty() && metric_depth != (depth_mode == "sw")) {
+      throw StreamConfigurationError(
+          "P257G disparity_to_depth_mode readback does not match request");
+    }
+    disparity_to_depth_mode_ = metric_depth ? "SW" : "disable";
+    physis_raw_disparity_ = !metric_depth;
+    RCLCPP_INFO_STREAM(logger_, "P257G disparity_to_depth_mode: " << disparity_to_depth_mode_);
+  } catch (const ob::Error &e) {
+    throw StreamConfigurationError("Failed to configure P257G depth: " +
+                                   orbbec_camera::formatObErrorWithStatus(e));
+  }
+
+  if (physis_raw_disparity_) {
+    if (enable_point_cloud_ || enable_colored_point_cloud_ || depth_registration_ ||
+        enable_d2c_viewer_ || colorizer_mode_ != "none" || enable_enhanced_depth_.load() ||
+        enable_undistortion_[DEPTH]) {
+      RCLCPP_WARN(logger_, "P257G raw disparity disables point clouds and metric depth processing");
+    }
+    enable_point_cloud_ = false;
+    enable_colored_point_cloud_ = false;
+    depth_registration_ = false;
+    enable_d2c_viewer_ = false;
+    colorizer_mode_ = "none";
+    enable_undistortion_[DEPTH] = false;
+    enable_enhanced_depth_.store(false);
+  }
+}
+
+OBPropertyID OBCameraNode::autoExposureProperty(OBStreamType stream) {
+  switch (stream) {
+    case OB_STREAM_IR_LEFT:
+    case OB_STREAM_IR_RIGHT:
+    case OB_STREAM_IR:
+      return OB_PROP_IR_AUTO_EXPOSURE_BOOL;
+    case OB_STREAM_DEPTH:
+      return OB_PROP_DEPTH_AUTO_EXPOSURE_BOOL;
+    case OB_STREAM_COLOR:
+    case OB_STREAM_COLOR_LEFT:
+    case OB_STREAM_COLOR_RIGHT:
+      return OB_PROP_COLOR_AUTO_EXPOSURE_BOOL;
+    default:
+      throw std::invalid_argument("NOT a video stream");
+  }
+}
+
+bool OBCameraNode::isAutoExposureEnabled(OBStreamType stream, std::string *reason) const {
+  std::string message;
+  try {
+    const auto property = autoExposureProperty(stream);
+    if (device_->isPropertySupported(property, OB_PERMISSION_READ)) {
+      if (!device_->getBoolProperty(property)) {
+        return false;
+      }
+      message = "Disable auto exposure before setting manual exposure or gain";
+    } else if (device_->isPropertySupported(property, OB_PERMISSION_WRITE)) {
+      message = "Cannot verify auto exposure state on a write-only property";
+    } else {
+      return false;
+    }
+  } catch (const ob::Error &e) {
+    message = "Failed to read auto exposure: " + orbbec_camera::formatObErrorWithStatus(e);
+  } catch (const std::exception &e) {
+    message = std::string("Failed to read auto exposure: ") + e.what();
+  }
+
+  // Treat an unknown AE state as enabled to avoid unintended manual writes.
+  RCLCPP_WARN_STREAM(logger_, magic_enum::enum_name(stream) << ": " << message);
+  if (reason) {
+    *reason = message;
+  }
+  return true;
 }
 
 void OBCameraNode::setupDevices() {
@@ -1071,6 +1249,11 @@ void OBCameraNode::setupDevices() {
       enable_stream_[stream_index] = false;
     }
   }
+  if (enable_sdk_confidence_ &&
+      (!enable_stream_[DEPTH] || !sensors_.count({OB_STREAM_CONFIDENCE, 0}))) {
+    throw StreamConfigurationError(
+        "P257G enable_confidence requires depth and a confidence sensor");
+  }
   auto device_info = device_->getDeviceInfo();
   CHECK_NOTNULL(device_info);
 
@@ -1126,6 +1309,31 @@ void OBCameraNode::setupDevices() {
         logger_, "Current heartbeat: "
                      << (device_->getBoolProperty(OB_PROP_HEARTBEAT_BOOL) ? "ON" : "OFF")));
   }
+  const bool set_temperature_compensation =
+      should_apply_launch_config("enable_temperature_compensation");
+  if (device_->isPropertySupported(OB_PROP_TEMPERATURE_COMPENSATION_BOOL,
+                                   OB_PERMISSION_READ_WRITE)) {
+    try {
+      const bool current = device_->getBoolProperty(OB_PROP_TEMPERATURE_COMPENSATION_BOOL);
+      bool enabled = current;
+      setAndGetNodeParameter<bool>(enabled, "enable_temperature_compensation", current);
+      if (set_temperature_compensation) {
+        device_->setBoolProperty(OB_PROP_TEMPERATURE_COMPENSATION_BOOL, enabled);
+        const bool actual = device_->getBoolProperty(OB_PROP_TEMPERATURE_COMPENSATION_BOOL);
+        if (actual != enabled) {
+          RCLCPP_WARN_STREAM(
+              logger_, "Temperature compensation readback does not match the requested setting");
+        }
+        RCLCPP_INFO_STREAM(logger_,
+                           "Current temperature compensation: " << (actual ? "ON" : "OFF"));
+      }
+    } catch (const ob::Error &e) {
+      RCLCPP_WARN_STREAM(logger_, "Failed to configure temperature compensation: "
+                                      << orbbec_camera::formatObErrorWithStatus(e));
+    }
+  } else if (set_temperature_compensation) {
+    RCLCPP_WARN_STREAM(logger_, "Temperature compensation is not supported by this device");
+  }
   if (should_apply_launch_config("enable_fps_boost") &&
       device_->isPropertySupported(OB_PROP_FPS_BOOST_BOOL, OB_PERMISSION_READ_WRITE)) {
     TRY_TO_SET_PROPERTY(setBoolProperty, OB_PROP_FPS_BOOST_BOOL, enable_fps_boost_);
@@ -1163,13 +1371,26 @@ void OBCameraNode::setupDevices() {
       });
     }
   }
+  if (pid_ == PHYSIS_257G_PID) {
+    if (sensors_.count(DEPTH)) {
+      setupPhysisDepth();
+    } else if (!stereo_model_type_.empty() || !stereo_rectify_mode_.empty() ||
+               confidence_threshold_ != -1 || !disparity_to_depth_mode_.empty()) {
+      throw StreamConfigurationError("P257G stereo settings require an SDK depth sensor");
+    }
+  }
+  if (pid_ == PHYSIS_257G_PID && depth_registration_ &&
+      (align_mode_ != "SW" || !enable_stream_[COLOR_LEFT] || !enable_stream_[DEPTH])) {
+    throw StreamConfigurationError(
+        "P257G registration requires software alignment, left color and depth");
+  }
   if (depth_registration_ && align_mode_ == "SW") {
     RCLCPP_DEBUG_STREAM(logger_, "Create align filter");
     align_filter_ = std::make_unique<ob::Align>(align_target_stream_);
     RCLCPP_INFO_STREAM(logger_, "set align mode to " << align_mode_);
   }
-  if (should_apply_launch_config("disparity_to_depth_mode") && !disparity_to_depth_mode_.empty() &&
-      sensors_.find(DEPTH) != sensors_.end() &&
+  if (pid_ != PHYSIS_257G_PID && should_apply_launch_config("disparity_to_depth_mode") &&
+      !disparity_to_depth_mode_.empty() && sensors_.find(DEPTH) != sensors_.end() &&
       device_->isPropertySupported(OB_PROP_DISPARITY_TO_DEPTH_BOOL, OB_PERMISSION_READ_WRITE) &&
       device_->isPropertySupported(OB_PROP_SDK_DISPARITY_TO_DEPTH_BOOL, OB_PERMISSION_READ_WRITE)) {
     TRY_EXECUTE_BLOCK({
@@ -1459,31 +1680,6 @@ void OBCameraNode::setupDevices() {
       RCLCPP_WARN_STREAM(logger_, "Failed to set color preset: " << e.what());
     }
   }
-  if (color_exposure_ != -1 &&
-      device_->isPropertySupported(OB_PROP_COLOR_EXPOSURE_INT, OB_PERMISSION_WRITE)) {
-    auto range = device_->getIntPropertyRange(OB_PROP_COLOR_EXPOSURE_INT);
-    if (color_exposure_ < range.min || color_exposure_ > range.max) {
-      RCLCPP_ERROR(logger_, "color exposure value is out of range[%d,%d], please check the value",
-                   range.min, range.max);
-    } else {
-      TRY_TO_SET_PROPERTY(setIntProperty, OB_PROP_COLOR_EXPOSURE_INT, color_exposure_);
-      TRY_EXECUTE_BLOCK(RCLCPP_INFO_STREAM(
-          logger_,
-          "Current color exposure: " << device_->getIntProperty(OB_PROP_COLOR_EXPOSURE_INT)));
-    }
-  }
-  if (color_gain_ != -1 &&
-      device_->isPropertySupported(OB_PROP_COLOR_GAIN_INT, OB_PERMISSION_WRITE)) {
-    auto range = device_->getIntPropertyRange(OB_PROP_COLOR_GAIN_INT);
-    if (color_gain_ < range.min || color_gain_ > range.max) {
-      RCLCPP_ERROR(logger_, "color gain value is out of range[%d,%d], please check the value",
-                   range.min, range.max);
-    } else {
-      TRY_TO_SET_PROPERTY(setIntProperty, OB_PROP_COLOR_GAIN_INT, color_gain_);
-      TRY_EXECUTE_BLOCK(RCLCPP_INFO_STREAM(
-          logger_, "Current color gain: " << device_->getIntProperty(OB_PROP_COLOR_GAIN_INT)));
-    }
-  }
   if (color_mjpeg_quality_ != -1 &&
       (format_[COLOR] == OB_FORMAT_UNKNOWN || format_[COLOR] == OB_FORMAT_MJPG ||
        format_[COLOR] == OB_FORMAT_MJPEG)) {
@@ -1718,31 +1914,6 @@ void OBCameraNode::setupDevices() {
       });
     }
   }
-  if (depth_exposure_ != -1 &&
-      device_->isPropertySupported(OB_PROP_DEPTH_EXPOSURE_INT, OB_PERMISSION_WRITE)) {
-    auto range = device_->getIntPropertyRange(OB_PROP_DEPTH_EXPOSURE_INT);
-    if (depth_exposure_ < range.min || depth_exposure_ > range.max) {
-      RCLCPP_ERROR(logger_, "depth exposure value is out of range[%d,%d], please check the value",
-                   range.min, range.max);
-    } else {
-      TRY_TO_SET_PROPERTY(setIntProperty, OB_PROP_DEPTH_EXPOSURE_INT, depth_exposure_);
-      TRY_EXECUTE_BLOCK(RCLCPP_INFO_STREAM(
-          logger_,
-          "Current depth exposure: " << device_->getIntProperty(OB_PROP_DEPTH_EXPOSURE_INT)));
-    }
-  }
-  if (depth_gain_ != -1 &&
-      device_->isPropertySupported(OB_PROP_DEPTH_GAIN_INT, OB_PERMISSION_WRITE)) {
-    auto range = device_->getIntPropertyRange(OB_PROP_DEPTH_GAIN_INT);
-    if (depth_gain_ < range.min || depth_gain_ > range.max) {
-      RCLCPP_ERROR(logger_, "depth gain value is out of range[%d,%d], please check the value",
-                   range.min, range.max);
-    } else {
-      TRY_TO_SET_PROPERTY(setIntProperty, OB_PROP_DEPTH_GAIN_INT, depth_gain_);
-      TRY_EXECUTE_BLOCK(RCLCPP_INFO_STREAM(
-          logger_, "Current depth gain: " << device_->getIntProperty(OB_PROP_DEPTH_GAIN_INT)));
-    }
-  }
   if (should_apply_launch_config("enable_depth_auto_exposure_priority") &&
       sensors_.find(DEPTH) != sensors_.end() &&
       device_->isPropertySupported(OB_PROP_DEPTH_AUTO_EXPOSURE_PRIORITY_INT, OB_PERMISSION_WRITE)) {
@@ -1761,6 +1932,63 @@ void OBCameraNode::setupDevices() {
         logger_, "Current IR auto exposure: "
                      << (device_->getBoolProperty(OB_PROP_IR_AUTO_EXPOSURE_BOOL) ? "ON" : "OFF")));
   }
+
+  // Apply both AE switches first. Some devices share one control across streams.
+  if (color_exposure_ != -1 &&
+      device_->isPropertySupported(OB_PROP_COLOR_EXPOSURE_INT, OB_PERMISSION_WRITE) &&
+      !isAutoExposureEnabled(OB_STREAM_COLOR)) {
+    auto range = device_->getIntPropertyRange(OB_PROP_COLOR_EXPOSURE_INT);
+    if (color_exposure_ < range.min || color_exposure_ > range.max) {
+      RCLCPP_ERROR(logger_, "color exposure value is out of range[%d,%d], please check the value",
+                   range.min, range.max);
+    } else {
+      TRY_TO_SET_PROPERTY(setIntProperty, OB_PROP_COLOR_EXPOSURE_INT, color_exposure_);
+      TRY_EXECUTE_BLOCK(RCLCPP_INFO_STREAM(
+          logger_,
+          "Current color exposure: " << device_->getIntProperty(OB_PROP_COLOR_EXPOSURE_INT)));
+    }
+  }
+  if (color_gain_ != -1 &&
+      device_->isPropertySupported(OB_PROP_COLOR_GAIN_INT, OB_PERMISSION_WRITE) &&
+      !isAutoExposureEnabled(OB_STREAM_COLOR)) {
+    auto range = device_->getIntPropertyRange(OB_PROP_COLOR_GAIN_INT);
+    if (color_gain_ < range.min || color_gain_ > range.max) {
+      RCLCPP_ERROR(logger_, "color gain value is out of range[%d,%d], please check the value",
+                   range.min, range.max);
+    } else {
+      TRY_TO_SET_PROPERTY(setIntProperty, OB_PROP_COLOR_GAIN_INT, color_gain_);
+      TRY_EXECUTE_BLOCK(RCLCPP_INFO_STREAM(
+          logger_, "Current color gain: " << device_->getIntProperty(OB_PROP_COLOR_GAIN_INT)));
+    }
+  }
+  if (depth_exposure_ != -1 &&
+      device_->isPropertySupported(OB_PROP_DEPTH_EXPOSURE_INT, OB_PERMISSION_WRITE) &&
+      !isAutoExposureEnabled(OB_STREAM_DEPTH)) {
+    auto range = device_->getIntPropertyRange(OB_PROP_DEPTH_EXPOSURE_INT);
+    if (depth_exposure_ < range.min || depth_exposure_ > range.max) {
+      RCLCPP_ERROR(logger_, "depth exposure value is out of range[%d,%d], please check the value",
+                   range.min, range.max);
+    } else {
+      TRY_TO_SET_PROPERTY(setIntProperty, OB_PROP_DEPTH_EXPOSURE_INT, depth_exposure_);
+      TRY_EXECUTE_BLOCK(RCLCPP_INFO_STREAM(
+          logger_,
+          "Current depth exposure: " << device_->getIntProperty(OB_PROP_DEPTH_EXPOSURE_INT)));
+    }
+  }
+  if (depth_gain_ != -1 &&
+      device_->isPropertySupported(OB_PROP_DEPTH_GAIN_INT, OB_PERMISSION_WRITE) &&
+      !isAutoExposureEnabled(OB_STREAM_DEPTH)) {
+    auto range = device_->getIntPropertyRange(OB_PROP_DEPTH_GAIN_INT);
+    if (depth_gain_ < range.min || depth_gain_ > range.max) {
+      RCLCPP_ERROR(logger_, "depth gain value is out of range[%d,%d], please check the value",
+                   range.min, range.max);
+    } else {
+      TRY_TO_SET_PROPERTY(setIntProperty, OB_PROP_DEPTH_GAIN_INT, depth_gain_);
+      TRY_EXECUTE_BLOCK(RCLCPP_INFO_STREAM(
+          logger_, "Current depth gain: " << device_->getIntProperty(OB_PROP_DEPTH_GAIN_INT)));
+    }
+  }
+
   if (mean_intensity_set_point_ != -1 &&
       device_->isPropertySupported(OB_PROP_IR_BRIGHTNESS_INT, OB_PERMISSION_WRITE)) {
     auto range = device_->getIntPropertyRange(OB_PROP_IR_BRIGHTNESS_INT);
@@ -1804,7 +2032,8 @@ void OBCameraNode::setupDevices() {
     }
   }
   if (ir_exposure_ != -1 &&
-      device_->isPropertySupported(OB_PROP_IR_EXPOSURE_INT, OB_PERMISSION_WRITE)) {
+      device_->isPropertySupported(OB_PROP_IR_EXPOSURE_INT, OB_PERMISSION_WRITE) &&
+      !isAutoExposureEnabled(OB_STREAM_IR)) {
     auto range = device_->getIntPropertyRange(OB_PROP_IR_EXPOSURE_INT);
     if (ir_exposure_ < range.min || ir_exposure_ > range.max) {
       RCLCPP_ERROR(logger_, "ir exposure value is out of range[%d,%d], please check the value",
@@ -1815,7 +2044,8 @@ void OBCameraNode::setupDevices() {
           logger_, "Current IR exposure: " << device_->getIntProperty(OB_PROP_IR_EXPOSURE_INT)));
     }
   }
-  if (ir_gain_ != -1 && device_->isPropertySupported(OB_PROP_IR_GAIN_INT, OB_PERMISSION_WRITE)) {
+  if (ir_gain_ != -1 && device_->isPropertySupported(OB_PROP_IR_GAIN_INT, OB_PERMISSION_WRITE) &&
+      !isAutoExposureEnabled(OB_STREAM_IR)) {
     auto range = device_->getIntPropertyRange(OB_PROP_IR_GAIN_INT);
     if (ir_gain_ < range.min || ir_gain_ > range.max) {
       RCLCPP_ERROR(logger_, "ir gain value is out of range[%d,%d], please check the value",
@@ -2158,7 +2388,8 @@ void OBCameraNode::syncApplicationPointCloudConfigForExport() {
     point_cloud_config->enable(enable_point_cloud_ || enable_colored_point_cloud_);
     point_cloud_config->setFormat(enable_colored_point_cloud_ ? OB_FORMAT_RGB_POINT
                                                               : OB_FORMAT_POINT);
-    point_cloud_config->setDecimationFactor(std::max(1, point_cloud_decimation_filter_factor_));
+    point_cloud_config->setDecimationFactor(
+        std::max(1, point_cloud_decimation_filter_factor_.load()));
 
     auto align_mode = ALIGN_DISABLE;
     if (depth_registration_) {
@@ -2353,7 +2584,7 @@ void OBCameraNode::syncConfigJsonApplicationConfig() {
             point_cloud_enabled && point_cloud_format == OB_FORMAT_RGB_POINT;
       }
       if (!isLaunchParamProvided("point_cloud_decimation_filter_factor")) {
-        point_cloud_decimation_filter_factor_ = point_cloud_config->decimationFactor();
+        point_cloud_decimation_filter_factor_.store(point_cloud_config->decimationFactor());
       }
       if (!isLaunchParamProvided("enable_frame_sync")) {
         enable_frame_sync_ = point_cloud_config->isFrameSyncEnabled();
@@ -2977,20 +3208,19 @@ void OBCameraNode::setupColorPostProcessFilter() {
   if (!enable_stream_[COLOR] && !enable_stream_[COLOR_LEFT] && !enable_stream_[COLOR_RIGHT]) {
     return;
   }
-  try {
-    auto color_sensor = device_->getSensor(OB_SENSOR_COLOR);
-    if (color_sensor) {
-      color_filter_list_ = color_sensor->createRecommendedFilters();
+  for (const auto &stream : {COLOR, COLOR_LEFT, COLOR_RIGHT}) {
+    if (!enable_stream_[stream]) {
+      continue;
     }
-  } catch (const std::exception &e) {
-    RCLCPP_DEBUG_STREAM(logger_, "Main color sensor not found, trying left/right color sensors");
-    auto left_color_sensor = device_->getSensor(OB_SENSOR_COLOR_LEFT);
-    if (left_color_sensor) {
-      left_color_filter_list_ = left_color_sensor->createRecommendedFilters();
-    }
-    auto right_color_sensor = device_->getSensor(OB_SENSOR_COLOR_RIGHT);
-    if (right_color_sensor) {
-      right_color_filter_list_ = right_color_sensor->createRecommendedFilters();
+    try {
+      auto sensor = sensors_.at(stream);
+      auto &filters = stream == COLOR_LEFT    ? left_color_filter_list_
+                      : stream == COLOR_RIGHT ? right_color_filter_list_
+                                              : color_filter_list_;
+      filters = sensor->createRecommendedFilters();
+    } catch (const std::exception &e) {
+      RCLCPP_DEBUG_STREAM(logger_,
+                          "Failed to get " << stream_name_[stream] << " filters: " << e.what());
     }
   }
   if (color_filter_list_.empty() && left_color_filter_list_.empty() &&
@@ -3607,7 +3837,103 @@ void OBCameraNode::printSensorProfiles(const std::shared_ptr<ob::Sensor> &sensor
   }
 }
 
+std::vector<OBCameraNode::PendingStreamProfile> OBCameraNode::selectP257GStreamProfiles() {
+  const bool depth = enable_stream_.at(DEPTH);
+  if (!depth &&
+      (!device_->isPropertySupported(OB_PROP_COLOR_SETTINGS_SYNC_BOOL, OB_PERMISSION_READ) ||
+       !device_->getBoolProperty(OB_PROP_COLOR_SETTINGS_SYNC_BOOL))) {
+    // Independent color streams can use different profiles with color settings sync disabled.
+    return {};
+  }
+
+  std::vector<stream_index_pair> streams;
+  int color_width = 0, color_height = 0, depth_width = 0, depth_height = 0, fps = 0;
+  OBFormat color_format = OB_FORMAT_ANY;
+  const OBFormat depth_format = format_.at(DEPTH);
+  auto merge = [](auto &target, auto value, auto any, const std::string &description) {
+    if (value != any) {
+      if (target != any && target != value) {
+        throw StreamConfigurationError("Conflicting P257G " + description);
+      }
+      target = value;
+    }
+  };
+  for (const auto &stream : {DEPTH, COLOR_LEFT, COLOR_RIGHT, COLOR}) {
+    if (!enable_stream_.at(stream)) {
+      continue;
+    }
+    streams.push_back(stream);
+    const int w = width_.at(stream);
+    const int h = height_.at(stream);
+    const int rate = fps_.at(stream);
+    if (w < 0 || h < 0 || rate < 0) {
+      throw StreamConfigurationError("P257G width, height and FPS must be non-negative");
+    }
+    merge(fps, rate, 0, "video frame rates");
+    if (stream == DEPTH) {
+      depth_width = w;
+      depth_height = h;
+    } else {
+      merge(color_width, w, 0, "left/right color widths");
+      merge(color_height, h, 0, "left/right color heights");
+      merge(color_format, format_.at(stream), OB_FORMAT_ANY, "left/right color formats");
+    }
+  }
+  if (streams.empty()) {
+    return {};
+  }
+  const auto &reference = streams.front();
+  // The SDK allows a native color resolution paired with a different virtual depth
+  // resolution. Use equal geometry for wildcards and preserve explicit geometry for each.
+  const int reference_width = depth_width ? depth_width : color_width;
+  const int reference_height = depth_height ? depth_height : color_height;
+  auto reference_profiles = sensors_.at(reference)->getStreamProfileList();
+  for (uint32_t i = 0; i < reference_profiles->getCount(); ++i) {
+    auto candidate = reference_profiles->getProfile(i)->as<ob::VideoStreamProfile>();
+    const int w = static_cast<int>(candidate->getWidth());
+    const int h = static_cast<int>(candidate->getHeight());
+    const int rate = static_cast<int>(candidate->getFps());
+    if ((reference_width && w != reference_width) || (reference_height && h != reference_height) ||
+        (fps && fps != rate)) {
+      continue;
+    }
+    std::vector<PendingStreamProfile> selected;
+    OBFormat matched_color_format = color_format;
+    try {
+      for (const auto &stream : streams) {
+        const int width = stream != DEPTH && color_width ? color_width : w;
+        const int height = stream != DEPTH && color_height ? color_height : h;
+        auto profile = selectVideoStreamProfile(
+            stream, width, height, rate, stream == DEPTH ? depth_format : matched_color_format);
+        if (stream != DEPTH) matched_color_format = profile->getFormat();
+        selected.push_back({stream, width, height, rate, profile});
+      }
+      if (depth && enable_sdk_confidence_) {
+        const auto confidence_profiles =
+            sensors_.at({OB_STREAM_CONFIDENCE, 0})->getStreamProfileList();
+        if (!confidence_profiles->getVideoStreamProfile(w, h, OB_FORMAT_Y8, rate)) {
+          continue;
+        }
+      }
+      return selected;
+    } catch (const ob::Error &) {
+      // Try the next SDK profile if one of the enabled streams has no matching profile.
+    } catch (const std::runtime_error &) {
+      // selectVideoStreamProfile also rejects an empty SDK result.
+    }
+  }
+  throw StreamConfigurationError("No matching P257G profiles for the requested video streams");
+}
+
 void OBCameraNode::setupProfiles() {
+  if (pid_ == PHYSIS_257G_PID && !is_playback_device_) {
+    for (const auto &selected : selectP257GStreamProfiles()) {
+      width_[selected.stream_index] = selected.requested_width;
+      height_[selected.stream_index] = selected.requested_height;
+      fps_[selected.stream_index] = selected.requested_fps;
+      format_[selected.stream_index] = selected.profile->getFormat();
+    }
+  }
   // Image stream
   for (const auto &elem : IMAGE_STREAMS) {
     if (enable_stream_[elem]) {
@@ -3751,6 +4077,26 @@ void OBCameraNode::setupProfiles() {
       auto profile_list = sensors_[stream_index]->getStreamProfileList();
       if (is_playback_device_) {
         stream_profile_[stream_index] = profile_list->getProfile(0);
+      } else {
+        const bool auto_range = pid_ == PHYSIS_257G_PID && imu_range_[stream_index].empty();
+        const auto sample_rate = pid_ == PHYSIS_257G_PID && imu_rate_[stream_index].empty()
+                                     ? OB_SAMPLE_RATE_UNKNOWN
+                                     : sampleRateFromString(imu_rate_[stream_index]);
+        if (stream_index == ACCEL) {
+          const auto range = auto_range ? OB_ACCEL_FULL_SCALE_RANGE_ANY
+                                        : fullAccelScaleRangeFromString(imu_range_[stream_index]);
+          stream_profile_[stream_index] = profile_list->getAccelStreamProfile(range, sample_rate);
+        } else if (stream_index == GYRO) {
+          const auto range = auto_range ? OB_GYRO_FULL_SCALE_RANGE_ANY
+                                        : fullGyroScaleRangeFromString(imu_range_[stream_index]);
+          stream_profile_[stream_index] = profile_list->getGyroStreamProfile(range, sample_rate);
+        }
+      }
+      if (is_playback_device_ || pid_ == PHYSIS_257G_PID) {
+        if (!stream_profile_[stream_index]) {
+          throw StreamConfigurationError("SDK returned no profile for " +
+                                         stream_name_[stream_index]);
+        }
         if (stream_index == ACCEL) {
           auto profile = stream_profile_[stream_index]->as<ob::AccelStreamProfile>();
           CHECK_NOTNULL(profile.get());
@@ -3762,16 +4108,6 @@ void OBCameraNode::setupProfiles() {
           imu_range_[stream_index] = fullGyroScaleRangeToString(profile->getFullScaleRange());
           imu_rate_[stream_index] = sampleRateToString(profile->getSampleRate());
         }
-      } else if (stream_index == ACCEL) {
-        auto full_scale_range = fullAccelScaleRangeFromString(imu_range_[stream_index]);
-        auto sample_rate = sampleRateFromString(imu_rate_[stream_index]);
-        auto profile = profile_list->getAccelStreamProfile(full_scale_range, sample_rate);
-        stream_profile_[stream_index] = profile;
-      } else if (stream_index == GYRO) {
-        auto full_scale_range = fullGyroScaleRangeFromString(imu_range_[stream_index]);
-        auto sample_rate = sampleRateFromString(imu_rate_[stream_index]);
-        auto profile = profile_list->getGyroStreamProfile(full_scale_range, sample_rate);
-        stream_profile_[stream_index] = profile;
       }
       RCLCPP_INFO_STREAM(logger_, "stream " << stream_name_[stream_index] << " full scale range "
                                             << imu_range_[stream_index] << " sample rate "
@@ -3990,6 +4326,48 @@ bool OBCameraNode::validateStreamProfileRequest(
     }
   }
 
+  if (pid_ == PHYSIS_257G_PID && !is_playback_device_ && has_changes) {
+    auto profiles = stream_profile_;
+    for (const auto &pending : pending_profiles) {
+      profiles[pending.stream_index] = pending.profile;
+    }
+    const auto enabled_profile = [&](const stream_index_pair &stream) {
+      return enable_stream_.at(stream) ? profiles.at(stream)->as<ob::VideoStreamProfile>()
+                                       : nullptr;
+    };
+    const auto depth = enabled_profile(DEPTH);
+    const bool sync_color = depth || (device_->isPropertySupported(OB_PROP_COLOR_SETTINGS_SYNC_BOOL,
+                                                                   OB_PERMISSION_READ) &&
+                                      device_->getBoolProperty(OB_PROP_COLOR_SETTINGS_SYNC_BOOL));
+    const auto left = enabled_profile(COLOR_LEFT);
+    const auto right = enabled_profile(COLOR_RIGHT);
+    if (sync_color && left && right &&
+        (left->getWidth() != right->getWidth() || left->getHeight() != right->getHeight() ||
+         left->getFps() != right->getFps() || left->getFormat() != right->getFormat())) {
+      message = "P257G left and right color require matching profiles with color settings sync";
+      return false;
+    }
+    if (depth && ((left && left->getFps() != depth->getFps()) ||
+                  (right && right->getFps() != depth->getFps()))) {
+      message = "P257G color and depth require matching frame rates";
+      return false;
+    }
+    if (depth && enable_sdk_confidence_) {
+      const auto confidence_profiles =
+          sensors_.at({OB_STREAM_CONFIDENCE, 0})->getStreamProfileList();
+      try {
+        if (!confidence_profiles->getVideoStreamProfile(depth->getWidth(), depth->getHeight(),
+                                                        OB_FORMAT_Y8, depth->getFps())) {
+          message = "P257G confidence does not support the requested depth resolution and FPS";
+          return false;
+        }
+      } catch (const ob::Error &e) {
+        message = "P257G confidence does not support the requested depth resolution and FPS: " +
+                  orbbec_camera::formatObErrorWithStatus(e);
+        return false;
+      }
+    }
+  }
   auto requested_fps = fps_;
   for (const auto &pending_profile : pending_profiles) {
     requested_fps[pending_profile.stream_index] =
@@ -4007,16 +4385,24 @@ bool OBCameraNode::validateStreamProfileRequest(
 }
 
 bool OBCameraNode::applyStreamProfiles(const std::vector<PendingStreamProfile> &pending_profiles,
-                                       std::string &message) {
+                                       std::string &message, bool restore_on_failure) {
   if (pending_profiles.empty()) {
     message = "profiles is empty";
     return false;
   }
 
   std::lock_guard<decltype(device_lock_)> lock(device_lock_);
+  const bool restart_pipeline = pipeline_started_.load();
+  const bool interleave_frame_enable = interleave_frame_enable_;
+  std::vector<PendingStreamProfile> previous_profiles;
   try {
-    const bool restart_pipeline = pipeline_started_.load();
-    const bool interleave_frame_enable = interleave_frame_enable_;
+    if (restore_on_failure && (pid_ == PHYSIS_257G_PID || pid_ == PHYSIS_157G_PID)) {
+      for (const auto &pending : pending_profiles) {
+        const auto &stream = pending.stream_index;
+        previous_profiles.push_back({stream, width_.at(stream), height_.at(stream), fps_.at(stream),
+                                     stream_profile_.at(stream)->as<ob::VideoStreamProfile>()});
+      }
+    }
     if (restart_pipeline) {
       stopStreams();
       RCLCPP_DEBUG_STREAM(logger_, "Wait 1 second for streams to stop before applying profiles");
@@ -4082,6 +4468,24 @@ bool OBCameraNode::applyStreamProfiles(const std::vector<PendingStreamProfile> &
     message = e.what();
   } catch (...) {
     message = "unknown error";
+  }
+  if (previous_profiles.size() == pending_profiles.size()) {
+    try {
+      if (!pipeline_started_) {
+        pipeline_.reset();
+      }
+      interleave_frame_enable_ = interleave_frame_enable;
+      std::string restore_message;
+      if (!applyStreamProfiles(previous_profiles, restore_message, false)) {
+        throw std::runtime_error(restore_message);
+      }
+      if (restart_pipeline && !pipeline_started_) {
+        startStreams();
+      }
+    } catch (const std::exception &e) {
+      message += "; failed to restore the previous Physis streams: ";
+      message += e.what();
+    }
   }
   return false;
 }
@@ -4183,6 +4587,36 @@ void OBCameraNode::stopColorFrameThreads() {
   stop_color_frame_threads_.store(false);
 }
 
+void OBCameraNode::startPointCloudThread() {
+  // Playback processes frames synchronously so a slow publisher cannot drop recorded frames.
+  if (is_playback_device_ || (!enable_point_cloud_ && !enable_colored_point_cloud_) ||
+      !enable_stream_[DEPTH] || point_cloud_thread_.joinable()) {
+    return;
+  }
+
+  std::lock_guard<std::mutex> lock(point_cloud_queue_lock_);
+  point_cloud_queue_overflow_count_ = 0;
+  point_cloud_thread_ = std::thread([this]() { onNewPointCloudFrameCallback(); });
+  stop_point_cloud_thread_ = false;
+}
+
+void OBCameraNode::stopPointCloudThread() {
+  if (!point_cloud_thread_.joinable()) {
+    return;
+  }
+
+  std::shared_ptr<ob::FrameSet> discarded;
+  {
+    std::lock_guard<std::mutex> lock(point_cloud_queue_lock_);
+    stop_point_cloud_thread_ = true;
+    discarded = std::move(pending_point_cloud_job_.frame_set);
+  }
+  point_cloud_queue_cv_.notify_one();
+  // Release SDK buffers outside the queue lock before waiting for the active job.
+  discarded.reset();
+  point_cloud_thread_.join();
+}
+
 void OBCameraNode::setupImageBuffers() {
   delete[] rgb_buffer_;
   rgb_buffer_ = nullptr;
@@ -4250,7 +4684,21 @@ void OBCameraNode::updateImageConfig(const stream_index_pair &stream_index) {
   const bool is_color_stream =
       stream_index == COLOR || stream_index == COLOR_LEFT || stream_index == COLOR_RIGHT;
 
-  if (format == OB_FORMAT_Y8 || format == OB_FORMAT_GRAY) {
+  if (is_color_stream &&
+      isPhysisRawColor(pid_, STREAM_TYPE_TO_FRAME_TYPE.at(stream_index.first), format)) {
+    const bool decimation = stream_index == COLOR_LEFT    ? enable_left_color_decimation_filter_
+                            : stream_index == COLOR_RIGHT ? enable_right_color_decimation_filter_
+                                                          : enable_color_decimation_filter_;
+    if (enable_stream_[stream_index] && (enable_undistortion_[stream_index] || decimation ||
+                                         depth_registration_ || enable_colored_point_cloud_)) {
+      throw StreamConfigurationError(
+          "Physis raw color supports grayscale output only; disable color undistortion, "
+          "color decimation, alignment and colored point cloud, or use RGB or YUYV");
+    }
+    image_format_[stream_index] = CV_8UC1;
+    encoding_[stream_index] = sensor_msgs::image_encodings::MONO8;
+    unit_step_size_[stream_index] = sizeof(uint8_t);
+  } else if (format == OB_FORMAT_Y8 || format == OB_FORMAT_GRAY) {
     image_format_[stream_index] = CV_8UC1;
     encoding_[stream_index] = is_depth_stream ? sensor_msgs::image_encodings::TYPE_8UC1
                                               : sensor_msgs::image_encodings::MONO8;
@@ -4352,11 +4800,24 @@ int OBCameraNode::init_interleave_laser_param() {
   return 0;
 }
 void OBCameraNode::startStreams() {
+  std::lock_guard<decltype(device_lock_)> lock(device_lock_);
+  stopPointCloudThread();
   if (pipeline_ != nullptr) {
     pipeline_.reset();
   }
   pipeline_ = std::make_unique<ob::Pipeline>(device_);
 
+  // The SDK can deliver frames before start() returns.
+  startPointCloudThread();
+  try {
+    startImagePipeline();
+  } catch (...) {
+    stopPointCloudThread();
+    throw;
+  }
+}
+
+void OBCameraNode::startImagePipeline() {
   try {
     setupPipelineConfig();
     pipeline_->start(pipeline_config_, [this](const std::shared_ptr<ob::FrameSet> &frame_set) {
@@ -4365,6 +4826,9 @@ void OBCameraNode::startStreams() {
   } catch (const ob::Error &e) {
     RCLCPP_ERROR_STREAM(logger_,
                         "Failed to start pipeline: " << orbbec_camera::formatObErrorWithStatus(e));
+    if (pid_ == PHYSIS_257G_PID || pid_ == PHYSIS_157G_PID) {
+      throw;
+    }
     RCLCPP_INFO_STREAM(logger_, "try to disable ir stream and try again");
     enable_stream_[INFRA0] = false;
     setupImagePublisher(INFRA0);
@@ -4372,6 +4836,8 @@ void OBCameraNode::startStreams() {
     pipeline_->start(pipeline_config_, [this](const std::shared_ptr<ob::FrameSet> &frame_set) {
       onNewFrameSetCallback(frame_set);
     });
+  } catch (const StreamConfigurationError &) {
+    throw;
   } catch (...) {
     RCLCPP_ERROR_STREAM(logger_, "Failed to start pipeline");
     throw std::runtime_error("Failed to start pipeline");
@@ -4535,6 +5001,7 @@ void OBCameraNode::restartPlaybackStreams() {
 
 void OBCameraNode::stopStreams() {
   std::lock_guard<decltype(device_lock_)> lock(device_lock_);
+  stopPointCloudThread();
 
   if (!pipeline_started_ || !pipeline_) {
     RCLCPP_DEBUG_STREAM(logger_, "pipeline not started or not exist, skip stop pipeline");
@@ -4789,7 +5256,8 @@ void OBCameraNode::getParameters() {
   }
 
   for (auto stream_index : IMAGE_STREAMS) {
-    depth_aligned_frame_id_[stream_index] = optical_frame_id_[COLOR];
+    depth_aligned_frame_id_[stream_index] =
+        optical_frame_id_[pid_ == PHYSIS_257G_PID ? COLOR_LEFT : COLOR];
   }
 
   accel_gyro_frame_id_ = camera_name_ + "_accel_gyro_optical_frame";
@@ -4821,6 +5289,9 @@ void OBCameraNode::getParameters() {
   setAndGetNodeParameter<bool>(publish_tf_, "publish_tf", true);
   setAndGetNodeParameter<double>(tf_publish_rate_, "tf_publish_rate", 0.0);
   setAndGetNodeParameter<bool>(depth_registration_, "depth_registration", false);
+  if (pid_ == PHYSIS_257G_PID) {
+    setAndGetNodeParameter<bool>(enable_sdk_confidence_, "enable_confidence", false);
+  }
   bool enable_enhanced_depth = false;
   setAndGetNodeParameter<bool>(enable_enhanced_depth, "enable_enhanced_depth", false);
   enable_enhanced_depth_.store(enable_enhanced_depth);
@@ -4832,8 +5303,9 @@ void OBCameraNode::getParameters() {
   setAndGetNodeParameter<std::string>(color_info_url_, "color_info_url", "");
   setAndGetNodeParameter<bool>(enable_colored_point_cloud_, "enable_colored_point_cloud", false);
   setAndGetNodeParameter<bool>(enable_point_cloud_, "enable_point_cloud", false);
-  setAndGetNodeParameter<int>(point_cloud_decimation_filter_factor_,
-                              "point_cloud_decimation_filter_factor", 1);
+  int point_cloud_decimation = point_cloud_decimation_filter_factor_.load();
+  setAndGetNodeParameter<int>(point_cloud_decimation, "point_cloud_decimation_filter_factor", 1);
+  point_cloud_decimation_filter_factor_.store(point_cloud_decimation);
   setAndGetNodeParameter<std::string>(point_cloud_qos_, "point_cloud_qos", "default");
   setAndGetNodeParameter<std::string>(colorizer_mode_, "depth_colorizer_mode", "none");
   colorizer_mode_ = lowerParameterValue(colorizer_mode_);
@@ -4848,10 +5320,22 @@ void OBCameraNode::getParameters() {
             << colorizer_mode_ << "'. Disabling enable_d2c_viewer.");
     enable_d2c_viewer_ = false;
   }
-  setAndGetNodeParameter<std::string>(disparity_to_depth_mode_, "disparity_to_depth_mode", "");
-  disparity_to_depth_mode_ =
-      normalizeClosedSetParameterValue(logger_, "disparity_to_depth_mode", disparity_to_depth_mode_,
-                                       {"", "HW", "SW", "disable"}, "");
+  rcl_interfaces::msg::ParameterDescriptor startup_depth_setting;
+  startup_depth_setting.read_only = pid_ == PHYSIS_257G_PID && !is_playback_device_;
+  setAndGetNodeParameter<std::string>(disparity_to_depth_mode_, "disparity_to_depth_mode", "",
+                                      startup_depth_setting);
+  if (startup_depth_setting.read_only) {
+    setAndGetNodeParameter<std::string>(stereo_model_type_, "stereo_model_type", "",
+                                        startup_depth_setting);
+    setAndGetNodeParameter<std::string>(stereo_rectify_mode_, "stereo_rectify_mode", "",
+                                        startup_depth_setting);
+    setAndGetNodeParameter<int>(confidence_threshold_, "confidence_threshold", -1,
+                                startup_depth_setting);
+  } else {
+    disparity_to_depth_mode_ =
+        normalizeClosedSetParameterValue(logger_, "disparity_to_depth_mode",
+                                         disparity_to_depth_mode_, {"", "HW", "SW", "disable"}, "");
+  }
   setAndGetNodeParameter<std::string>(depth_filter_config_, "depth_filter_config", "");
   if (!depth_filter_config_.empty()) {
     enable_depth_filter_ = true;
@@ -4933,7 +5417,7 @@ void OBCameraNode::getParameters() {
   if (enable_colored_point_cloud_ || enable_d2c_viewer_) {
     depth_registration_ = true;
   }
-  if (!enable_stream_[COLOR]) {
+  if (!enable_stream_[COLOR] && pid_ != PHYSIS_257G_PID) {
     enable_colored_point_cloud_ = false;
     depth_registration_ = false;
   }
@@ -5016,9 +5500,10 @@ void OBCameraNode::getParameters() {
   setAndGetNodeParameter<int>(hdr_merge_gain_1_, "hdr_merge_gain_1", -1);
   setAndGetNodeParameter<int>(hdr_merge_exposure_2_, "hdr_merge_exposure_2", -1);
   setAndGetNodeParameter<int>(hdr_merge_gain_2_, "hdr_merge_gain_2", -1);
-  setAndGetNodeParameter<std::string>(align_mode_, "align_mode", "HW");
-  align_mode_ =
-      normalizeClosedSetParameterValue(logger_, "align_mode", align_mode_, {"HW", "SW"}, "HW");
+  const std::string default_align_mode = pid_ == PHYSIS_257G_PID ? "SW" : "HW";
+  setAndGetNodeParameter<std::string>(align_mode_, "align_mode", default_align_mode);
+  align_mode_ = normalizeClosedSetParameterValue(logger_, "align_mode", align_mode_, {"HW", "SW"},
+                                                 default_align_mode);
   setAndGetNodeParameter<double>(diagnostic_period_, "diagnostic_period", 0.0);
   setAndGetNodeParameter<bool>(enable_laser_, "enable_laser", true);
   std::string align_target_stream_str_;
@@ -5199,7 +5684,9 @@ void OBCameraNode::setupTopics() {
     loadConfigJson();
     syncConfigJsonApplicationConfig();
     setupDevices();
-    setupDepthPostProcessFilter();
+    if (!physis_raw_disparity_) {
+      setupDepthPostProcessFilter();
+    }
     setupColorPostProcessFilter();
     setupIrPostProcessFilter();
     setupRightIrPostProcessFilter();
@@ -5385,6 +5872,16 @@ void OBCameraNode::setupPipelineConfig() {
   pipeline_config_ = std::make_shared<ob::Config>();
   auto device_info = device_->getDeviceInfo();
   CHECK_NOTNULL(device_info.get());
+  if (pid_ == PHYSIS_257G_PID && enable_stream_[DEPTH] && !is_playback_device_) {
+    // P257G stereo processing needs synchronized color settings before video starts.
+    if (!device_->getBoolProperty(OB_PROP_COLOR_SETTINGS_SYNC_BOOL)) {
+      device_->setBoolProperty(OB_PROP_COLOR_SETTINGS_SYNC_BOOL, true);
+      if (!device_->getBoolProperty(OB_PROP_COLOR_SETTINGS_SYNC_BOOL)) {
+        throw StreamConfigurationError(
+            "P257G depth requires synchronized left/right color settings");
+      }
+    }
+  }
   if (depth_registration_ && enable_stream_[COLOR] && enable_stream_[DEPTH] &&
       align_mode_ == "HW") {
     OBAlignMode align_mode = ALIGN_D2C_HW_MODE;
@@ -5409,6 +5906,15 @@ void OBCameraNode::setupPipelineConfig() {
       pipeline_config_->enableStream(stream_profile_[stream_index]);
     }
   }
+  if (enable_sdk_confidence_ && enable_stream_[DEPTH]) {
+    auto depth = stream_profile_.at(DEPTH)->as<ob::VideoStreamProfile>();
+    pipeline_config_->enableVideoStream(OB_STREAM_CONFIDENCE, depth->getWidth(), depth->getHeight(),
+                                        depth->getFps(), OB_FORMAT_Y8);
+    setupConfidencePublishers();
+  }
+  confidence_stream_configured_.store(
+      enable_stream_[DEPTH] &&
+      (enable_sdk_confidence_ || (enable_stream_[COLOR] && depth_registration_)));
 
   if (frame_aggregate_mode_ == "full_frame") {
     pipeline_config_->setFrameAggregateOutputMode(OB_FRAME_AGGREGATE_OUTPUT_FULL_FRAME_REQUIRE);
@@ -5671,20 +6177,43 @@ void OBCameraNode::setupConfidencePublishers() {
   confidence_image_publisher_ = node_->create_publisher<sensor_msgs::msg::Image>(
       "confidence/image_raw",
       rclcpp::QoS(rclcpp::QoSInitialization::from_rmw(image_qos_profile), image_qos_profile));
+  registerStreamStatus(
+      "confidence/image_raw",
+      [publisher = confidence_image_publisher_]() { return publisher->get_subscription_count(); },
+      [this]() {
+        return pipeline_started_.load() && confidence_stream_configured_.load() &&
+               (enable_sdk_confidence_ || enable_enhanced_depth_.load());
+      });
 }
 
-void OBCameraNode::publishConfidenceFrame(const std::shared_ptr<ob::Frame> &confidence_frame) {
+void OBCameraNode::publishConfidenceFrame(const std::shared_ptr<ob::Frame> &confidence_frame,
+                                          int64_t arrival_system_us, int64_t arrival_steady_us) {
   if (!confidence_frame || !confidence_frame->is<ob::VideoFrame>()) {
     return;
   }
+  if (timestamp_csv_logger_ && arrival_system_us == 0) {
+    arrival_system_us = getSystemNowUs();
+    arrival_steady_us = getSteadyNowUs();
+  }
+  const auto record_arrival = [&](bool published) {
+    if (timestamp_csv_logger_) {
+      timestamp_csv_logger_->recordImageFrameArrival(
+          OB_STREAM_CONFIDENCE, confidence_frame, arrival_system_us, arrival_steady_us, published);
+    }
+  };
   setupConfidencePublishers();
   if (!confidence_image_publisher_ || confidence_image_publisher_->get_subscription_count() == 0) {
+    record_arrival(false);
     return;
   }
 
   auto video_frame = confidence_frame->as<ob::VideoFrame>();
   const int width = static_cast<int>(video_frame->getWidth());
   const int height = static_cast<int>(video_frame->getHeight());
+  if (width <= 0 || height <= 0) {
+    record_arrival(false);
+    return;
+  }
   int image_type = CV_8UC1;
   std::string encoding = sensor_msgs::image_encodings::MONO8;
   int unit_step_size = sizeof(uint8_t);
@@ -5696,6 +6225,7 @@ void OBCameraNode::publishConfidenceFrame(const std::shared_ptr<ob::Frame> &conf
     RCLCPP_ERROR_STREAM_THROTTLE(
         logger_, *node_->get_clock(), 1000,
         "Unsupported confidence frame format: " << confidence_frame->getFormat());
+    record_arrival(false);
     return;
   }
 
@@ -5703,11 +6233,18 @@ void OBCameraNode::publishConfidenceFrame(const std::shared_ptr<ob::Frame> &conf
       confidence_image_.rows != height || confidence_image_.type() != image_type) {
     confidence_image_.create(height, width, image_type);
   }
-  memcpy(confidence_image_.data, video_frame->getData(), video_frame->getDataSize());
+  const auto image_size = confidence_image_.total() * confidence_image_.elemSize();
+  if (!video_frame->getData() || video_frame->getDataSize() != image_size) {
+    RCLCPP_ERROR_THROTTLE(logger_, *node_->get_clock(), 1000, "Unexpected confidence image size");
+    record_arrival(false);
+    return;
+  }
+  memcpy(confidence_image_.data, video_frame->getData(), image_size);
 
   auto timestamp = fromUsToROSTime(getFrameTimestampUs(confidence_frame));
-  std::string frame_id =
-      depth_registration_ ? depth_aligned_frame_id_[DEPTH] : optical_frame_id_[DEPTH];
+  std::string frame_id = depth_registration_ && !enable_sdk_confidence_
+                             ? depth_aligned_frame_id_[DEPTH]
+                             : optical_frame_id_[DEPTH];
 
   sensor_msgs::msg::Image::UniquePtr image_msg(new sensor_msgs::msg::Image());
   cv_bridge::CvImage(std_msgs::msg::Header(), encoding, confidence_image_).toImageMsg(*image_msg);
@@ -5715,7 +6252,20 @@ void OBCameraNode::publishConfidenceFrame(const std::shared_ptr<ob::Frame> &conf
   image_msg->header.frame_id = frame_id;
   image_msg->is_bigendian = false;
   image_msg->step = width * unit_step_size;
-  confidence_image_publisher_->publish(std::move(image_msg));
+  const auto publish_system_us = timestamp_csv_logger_ ? getSystemNowUs() : 0;
+  const auto publish_steady_us = timestamp_csv_logger_ ? getSteadyNowUs() : 0;
+  try {
+    confidence_image_publisher_->publish(std::move(image_msg));
+  } catch (...) {
+    record_arrival(false);
+    throw;
+  }
+  recordStreamStatus("confidence/image_raw", timestamp);
+  if (timestamp_csv_logger_) {
+    record_arrival(true);
+    timestamp_csv_logger_->recordImagePrePublish(OB_STREAM_CONFIDENCE, confidence_frame,
+                                                 publish_system_us, publish_steady_us);
+  }
 }
 
 void OBCameraNode::setupCameraInfo() {
@@ -5754,9 +6304,20 @@ std::string OBCameraNode::resolveStreamStatusTopic(const std::string &topic_name
                                 node_->get_namespace(), 0);
 }
 
+const std::string &OBCameraNode::imageStreamName(const stream_index_pair &stream_index) const {
+  static const std::string disparity = "disparity";
+  return physis_raw_disparity_ && stream_index == DEPTH ? disparity : stream_name_.at(stream_index);
+}
+
 std::vector<std::string> OBCameraNode::compressedStreamStatusTopics(
     const stream_index_pair &stream_index) const {
-  const std::string topic = stream_name_.at(stream_index) + "/image_raw";
+  if (physis_raw_disparity_ && stream_index == DEPTH) {
+    return {};
+  }
+  const std::string topic = imageStreamName(stream_index) + "/image_raw";
+  if (isP257GColorStream(pid_, stream_index)) {
+    return {topic + "/compressed", topic + "/theora"};
+  }
   return {topic + "/compressed", topic + "/compressedDepth", topic + "/theora"};
 }
 
@@ -5811,7 +6372,7 @@ void OBCameraNode::fillStreamStatus(orbbec_camera_msgs::msg::DeviceStatus &statu
 }
 
 void OBCameraNode::setupImagePublisher(const stream_index_pair &stream_index) {
-  const std::string topic = stream_name_[stream_index] + "/image_raw";
+  const std::string topic = imageStreamName(stream_index) + "/image_raw";
   removeStreamStatus(topic);
   for (const auto &transport_topic : compressedStreamStatusTopics(stream_index)) {
     removeStreamStatus(transport_topic);
@@ -5828,15 +6389,20 @@ void OBCameraNode::setupImagePublisher(const stream_index_pair &stream_index) {
   const bool is_mjpg_color_stream =
       (stream_index == COLOR || stream_index == COLOR_LEFT || stream_index == COLOR_RIGHT) &&
       format_[stream_index] == OB_FORMAT_MJPG;
-  const bool uses_image_transport = !use_intra_process_;
-  if (use_intra_process_) {
+  const bool uses_image_transport =
+      !use_intra_process_ && !(physis_raw_disparity_ && stream_index == DEPTH);
+  if (!uses_image_transport) {
     releaseGlobalImageTransportPublisher(*node_, topic);
     image_publishers_[stream_index] =
         std::make_shared<image_rcl_publisher>(*node_, topic, image_qos_profile);
   } else {
-    const std::vector<std::string> excluded_plugins =
-        is_mjpg_color_stream ? std::vector<std::string>{"image_transport/compressed"}
-                             : std::vector<std::string>{};
+    std::vector<std::string> excluded_plugins;
+    if (is_mjpg_color_stream) {
+      excluded_plugins.emplace_back("image_transport/compressed");
+    }
+    if (isP257GColorStream(pid_, stream_index)) {
+      excluded_plugins.emplace_back("image_transport/compressedDepth");
+    }
     image_publishers_[stream_index] =
         getGlobalImageTransportPublisher(*node_, topic, image_qos_profile, excluded_plugins);
   }
@@ -5940,7 +6506,7 @@ void OBCameraNode::setupPublishers() {
     if (!enable_stream_[stream_index]) {
       continue;
     }
-    std::string name = stream_name_[stream_index];
+    const auto &name = imageStreamName(stream_index);
     setupImagePublisher(stream_index);
 
     std::string topic = name + "/camera_info";
@@ -6068,6 +6634,15 @@ void OBCameraNode::setupPublishers() {
 
 void OBCameraNode::syncSoftwareAlignment() {
   if (depth_registration_ && align_mode_ == "SW") {
+    if (pid_ == PHYSIS_257G_PID) {
+      for (const auto &stream : {COLOR_LEFT, COLOR_RIGHT}) {
+        if (enable_stream_.at(stream) &&
+            isPhysisRawColor(pid_, STREAM_TYPE_TO_FRAME_TYPE.at(stream.first),
+                             format_.at(stream))) {
+          throw StreamConfigurationError("P257G raw color does not support software alignment");
+        }
+      }
+    }
     if (!align_filter_) {
       align_filter_ = std::make_unique<ob::Align>(align_target_stream_);
       RCLCPP_INFO_STREAM(logger_, "set align mode to " << align_mode_);
@@ -6095,24 +6670,62 @@ void OBCameraNode::syncSoftwareAlignment() {
   depth_unaligned_publisher_.reset();
 }
 
-void OBCameraNode::publishPointCloud(const std::shared_ptr<ob::FrameSet> &frame_set) {
-  try {
-    if (depth_registration_ || enable_colored_point_cloud_) {
-      if (frame_set->depthFrame() != nullptr && frame_set->colorFrame() != nullptr) {
-        publishColoredPointCloud(frame_set);
-      }
-    }
+void OBCameraNode::enqueuePointCloudFrame(const std::shared_ptr<ob::FrameSet> &frame_set) {
+  const bool physis = pid_ == PHYSIS_257G_PID;
+  const bool wants_depth =
+      enable_point_cloud_ && depth_cloud_pub_ && depth_cloud_pub_->get_subscription_count() > 0;
+  const bool wants_color = enable_colored_point_cloud_ && depth_registration_cloud_pub_ &&
+                           depth_registration_cloud_pub_->get_subscription_count() > 0 &&
+                           (!physis || depth_registration_) &&
+                           frame_set->getFrame(physis ? OB_FRAME_COLOR_LEFT : OB_FRAME_COLOR);
+  if (!wants_depth && !wants_color) {
+    return;
+  }
 
-    if (enable_point_cloud_ && frame_set->depthFrame() != nullptr) {
-      publishDepthPointCloud(frame_set);
+  // Both clouds use the same post-filter frameset and decimation setting.
+  PointCloudJob job{frame_set, point_cloud_decimation_filter_factor_.load(), wants_depth,
+                    wants_color};
+  if (is_playback_device_) {
+    publishPointCloud(job);
+    return;
+  }
+  uint64_t overflow_count = 0;
+  {
+    std::lock_guard<std::mutex> lock(point_cloud_queue_lock_);
+    if (stop_point_cloud_thread_ || !is_running_.load()) {
+      return;
     }
+    std::swap(job, pending_point_cloud_job_);
+    if (job.frame_set) {
+      overflow_count = ++point_cloud_queue_overflow_count_;
+    }
+  }
+  point_cloud_queue_cv_.notify_one();
+  if (overflow_count == 1 || (overflow_count > 0 && overflow_count % 100 == 0)) {
+    RCLCPP_WARN_STREAM(
+        logger_, "Point cloud queue overflow: count=" << overflow_count << " capacity_frames=1");
+  }
+}
 
-  } catch (const ob::Error &e) {
-    RCLCPP_ERROR_STREAM(logger_, orbbec_camera::formatObErrorWithStatus(e));
-  } catch (const std::exception &e) {
-    RCLCPP_ERROR_STREAM(logger_, e.what());
-  } catch (...) {
-    RCLCPP_ERROR_STREAM(logger_, "publishPointCloud with unknown error");
+void OBCameraNode::publishPointCloud(const PointCloudJob &job) {
+  const auto publish = [this](const char *topic, auto &&callback) {
+    try {
+      callback();
+    } catch (const ob::Error &e) {
+      RCLCPP_ERROR_STREAM(logger_, topic << ": " << orbbec_camera::formatObErrorWithStatus(e));
+    } catch (const std::exception &e) {
+      RCLCPP_ERROR_STREAM(logger_, topic << ": " << e.what());
+    } catch (...) {
+      RCLCPP_ERROR_STREAM(logger_, topic << ": unknown point cloud publish error");
+    }
+  };
+
+  if (job.publish_depth) {
+    publish("depth/points", [&]() { publishDepthPointCloud(job); });
+  }
+  if (job.publish_color) {
+    publish("depth_registered/points",
+            [&]() { publishColoredPointCloud(job.frame_set, job.decimation_factor); });
   }
 }
 
@@ -6240,13 +6853,77 @@ cv::Mat OBCameraNode::colorizeDepthImage(const cv::Mat &depth_image,
   return colorized_rgb;
 }
 
-void OBCameraNode::publishDepthPointCloud(const std::shared_ptr<ob::FrameSet> &frame_set) {
-  if (!depth_cloud_pub_ || depth_cloud_pub_->get_subscription_count() == 0 ||
-      !enable_point_cloud_) {
-    return;
+bool OBCameraNode::prepareDepthXYTables(const std::shared_ptr<ob::DepthFrame> &depth_frame) {
+  // Use the frame profile: software D2C may have changed both intrinsics and distortion.
+  const auto profile = depth_frame->getStreamProfile()->as<ob::VideoStreamProfile>();
+  const auto intrinsic = profile->getIntrinsic();
+  const auto distortion = profile->getDistortion();
+  if (intrinsic.width <= 0 || intrinsic.height <= 0 ||
+      static_cast<uint32_t>(intrinsic.width) != depth_frame->getWidth() ||
+      static_cast<uint32_t>(intrinsic.height) != depth_frame->getHeight()) {
+    return false;
   }
+  const uint32_t pixels = static_cast<uint32_t>(intrinsic.width) * intrinsic.height;
+  if (depth_frame->dataSize() != pixels * sizeof(uint16_t)) {
+    return false;
+  }
+  if (depth_xy_tables_ && std::memcmp(&intrinsic, &depth_xy_intrinsic_, sizeof(intrinsic)) == 0 &&
+      std::memcmp(&distortion, &depth_xy_distortion_, sizeof(distortion)) == 0) {
+    return true;
+  }
+
+  OBCalibrationParam calibration{};
+  calibration.intrinsics[OB_SENSOR_DEPTH] = intrinsic;
+  calibration.distortion[OB_SENSOR_DEPTH] = distortion;
+  // The SDK returns pointers into our storage. Invalidate them before resizing it.
+  depth_xy_tables_.reset();
+  uint32_t size = pixels * 2;
+  depth_xy_table_data_.resize(size);
+  OBXYTables tables{};
+  if (!ob::CoordinateTransformHelper::transformationInitXYTables(
+          calibration, OB_SENSOR_DEPTH, depth_xy_table_data_.data(), &size, &tables)) {
+    return false;
+  }
+  depth_xy_intrinsic_ = intrinsic;
+  depth_xy_distortion_ = distortion;
+  depth_xy_tables_ = tables;
+  return true;
+}
+
+namespace {
+
+size_t projectDepthToXYZ(const uint16_t *depth, const OBXYTables &tables, float scale,
+                         std::vector<uint8_t> &data) {
+  const size_t pixels = static_cast<size_t>(tables.width) * tables.height;
+  size_t used = 0;
+  for (size_t i = 0; i < pixels; ++i) {
+    const uint16_t raw = depth[i];
+    if (raw == 0 || raw == UINT16_MAX) {
+      continue;
+    }
+    // Preserve the SDK's operation order and the 16-byte ROS "xyz" layout.
+    const float x = tables.xTable[i] * raw * scale;
+    const float y = tables.yTable[i] * raw * scale;
+    const float z = raw * scale;
+    if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z) || z <= 0.0f) {
+      continue;
+    }
+    const float xyz[4] = {x, y, z, 0.0f};
+    if (used == data.size()) {
+      // Grow only the valid prefix. Avoid clearing the entire invalid tail every frame.
+      data.resize(std::min(pixels * sizeof(xyz), used + 4096 * sizeof(xyz)));
+    }
+    std::memcpy(data.data() + used, xyz, sizeof(xyz));
+    used += sizeof(xyz);
+  }
+  return used / (4 * sizeof(float));
+}
+
+}  // namespace
+
+void OBCameraNode::publishDepthPointCloud(const PointCloudJob &job) {
   std::lock_guard<decltype(point_cloud_mutex_)> point_cloud_msg_lock(point_cloud_mutex_);
-  auto depth_frame = frame_set->depthFrame();
+  auto depth_frame = job.frame_set->depthFrame();
   if (!depth_frame) {
     RCLCPP_ERROR_STREAM(logger_, "depth frame is null");
     return;
@@ -6255,85 +6932,95 @@ void OBCameraNode::publishDepthPointCloud(const std::shared_ptr<ob::FrameSet> &f
     RCLCPP_ERROR_STREAM(logger_, "pipeline is null in publishDepthPointCloud");
     return;
   }
-  auto camera_params = pipeline_->getCameraParam();
-  if (!device_) {
-    RCLCPP_ERROR_STREAM(logger_, "device is null in publishDepthPointCloud");
-    return;
+  const float depth_scale = depth_frame->getValueScale() / 1000.0f;
+  auto &point_cloud_msg = depth_cloud_msg_;
+  if (!point_cloud_msg) {
+    point_cloud_msg = std::make_unique<sensor_msgs::msg::PointCloud2>();
+    sensor_msgs::PointCloud2Modifier(*point_cloud_msg).setPointCloud2FieldsByString(1, "xyz");
   }
-  auto device_info = device_->getDeviceInfo();
-  if (!device_info || !device_info.get()) {
-    RCLCPP_ERROR_STREAM(logger_, "device_info is null in publishDepthPointCloud");
-    return;
-  }
-  if (depth_registration_ || pid_ == DABAI_MAX_PID) {
-    camera_params.depthIntrinsic = camera_params.rgbIntrinsic;
-  }
-  depth_point_cloud_filter_.setCameraParam(camera_params);
-  float depth_scale = depth_frame->getValueScale();
-  depth_point_cloud_filter_.setPositionDataScaled(depth_scale);
-  depth_point_cloud_filter_.setCreatePointFormat(OB_FORMAT_POINT);
-  depth_point_cloud_filter_.setDecimationFactor(point_cloud_decimation_filter_factor_);
-  auto result_frame = depth_point_cloud_filter_.process(depth_frame);
-  if (!result_frame) {
-    RCLCPP_ERROR_STREAM(logger_, "Failed to process depth frame");
-    return;
-  }
-  auto point_size = result_frame->dataSize() / sizeof(OBPoint);
-  auto *points = static_cast<OBPoint *>(result_frame->data());
-  auto width = depth_frame->width() / point_cloud_decimation_filter_factor_;
-  auto height = depth_frame->height() / point_cloud_decimation_filter_factor_;
-  auto point_cloud_msg = std::make_unique<sensor_msgs::msg::PointCloud2>();
   sensor_msgs::PointCloud2Modifier modifier(*point_cloud_msg);
-  modifier.setPointCloud2FieldsByString(1, "xyz");
-  modifier.resize(width * height);
-  point_cloud_msg->width = width;
-  point_cloud_msg->height = height;
-  point_cloud_msg->row_step = point_cloud_msg->width * point_cloud_msg->point_step;
-  point_cloud_msg->data.resize(point_cloud_msg->height * point_cloud_msg->row_step);
-  sensor_msgs::PointCloud2Iterator<float> iter_x(*point_cloud_msg, "x");
-  sensor_msgs::PointCloud2Iterator<float> iter_y(*point_cloud_msg, "y");
-  sensor_msgs::PointCloud2Iterator<float> iter_z(*point_cloud_msg, "z");
-  const static float MIN_DISTANCE = 20.0;     // 2cm
-  const static float MAX_DISTANCE = 10000.0;  // 10m
-  const static float min_depth = MIN_DISTANCE / depth_scale;
-  const static float max_depth = MAX_DISTANCE / depth_scale;
+  const bool direct = !ordered_pc_ && job.decimation_factor == 1 &&
+                      depth_frame->getFormat() == OB_FORMAT_Y16 && depth_scale > 0.0f &&
+                      point_cloud_msg->point_step == 4 * sizeof(float) &&
+                      prepareDepthXYTables(depth_frame);
+  std::shared_ptr<ob::Frame> result_frame;
+  size_t point_size = 0;
+  if (direct) {
+    point_size = static_cast<size_t>(depth_xy_tables_->width) * depth_xy_tables_->height;
+  } else {
+    depth_point_cloud_filter_.setCoordinateDataScaled(depth_scale);
+    depth_point_cloud_filter_.setCreatePointFormat(OB_FORMAT_POINT);
+    depth_point_cloud_filter_.setDecimationFactor(job.decimation_factor);
+    result_frame = depth_point_cloud_filter_.process(depth_frame);
+    if (!result_frame) {
+      RCLCPP_ERROR_STREAM(logger_, "Failed to process depth frame");
+      return;
+    }
+    point_size = result_frame->dataSize() / sizeof(OBPoint);
+  }
+  if (point_size == 0) {
+    RCLCPP_WARN_THROTTLE(logger_, *node_->get_clock(), 5000, "No points in SDK depth point cloud");
+    return;
+  }
+  if (direct) {
+    modifier.reserve(point_size);
+  } else {
+    modifier.resize(point_size);
+  }
   size_t valid_count = 0;
-  for (size_t i = 0; i < point_size; i++) {
-    bool valid_point = points[i].z >= min_depth && points[i].z <= max_depth;
-    if (valid_point || ordered_pc_) {
-      *iter_x = static_cast<float>(points[i].x / 1000.0);
-      *iter_y = static_cast<float>(points[i].y / 1000.0);
-      *iter_z = static_cast<float>(points[i].z / 1000.0);
-      ++iter_x, ++iter_y, ++iter_z;
-      valid_count++;
+  if (direct) {
+    valid_count = projectDepthToXYZ(static_cast<const uint16_t *>(depth_frame->data()),
+                                    *depth_xy_tables_, depth_scale, point_cloud_msg->data);
+  } else {
+    const auto *points = static_cast<const OBPoint *>(result_frame->data());
+    sensor_msgs::PointCloud2Iterator<float> iter_x(*point_cloud_msg, "x");
+    sensor_msgs::PointCloud2Iterator<float> iter_y(*point_cloud_msg, "y");
+    sensor_msgs::PointCloud2Iterator<float> iter_z(*point_cloud_msg, "z");
+    for (size_t i = 0; i < point_size; i++) {
+      bool valid_point = points[i].z > 0.0f && std::isfinite(points[i].x) &&
+                         std::isfinite(points[i].y) && std::isfinite(points[i].z);
+      if (valid_point || ordered_pc_) {
+        *iter_x = points[i].x;
+        *iter_y = points[i].y;
+        *iter_z = points[i].z;
+        ++iter_x, ++iter_y, ++iter_z;
+        valid_count++;
+      }
     }
   }
   if (valid_count == 0) {
-    RCLCPP_WARN(logger_, "No valid point in point cloud");
+    RCLCPP_WARN_THROTTLE(logger_, *node_->get_clock(), 5000, "No valid point in point cloud");
     return;
   }
-  if (!ordered_pc_) {
-    point_cloud_msg->is_dense = true;
-    point_cloud_msg->width = valid_count;
+  point_cloud_msg->is_dense = !ordered_pc_;
+  if (ordered_pc_) {
+    const auto points_frame = result_frame->as<ob::PointsFrame>();
+    point_cloud_msg->width = points_frame->getWidth();
+    point_cloud_msg->height = points_frame->getHeight();
+    if (static_cast<size_t>(point_cloud_msg->width) * point_cloud_msg->height != point_size) {
+      RCLCPP_ERROR_STREAM_THROTTLE(logger_, *node_->get_clock(), 5000,
+                                   "SDK depth point cloud dimensions do not match point count");
+      return;
+    }
+    point_cloud_msg->row_step = point_cloud_msg->width * point_cloud_msg->point_step;
+  } else {
     point_cloud_msg->height = 1;
     modifier.resize(valid_count);
-    point_cloud_msg->row_step = point_cloud_msg->width * point_cloud_msg->point_step;
   }
-  auto frame_timestamp = getFrameTimestampUs(depth_frame);
-  auto timestamp = fromUsToROSTime(frame_timestamp);
-  std::string frame_id = depth_registration_ && align_target_stream_ == OB_STREAM_COLOR
-                             ? depth_aligned_frame_id_[DEPTH]
-                             : optical_frame_id_[DEPTH];
+  result_frame.reset();
+  point_cloud_msg->header.stamp = fromUsToROSTime(getFrameTimestampUs(depth_frame));
+  point_cloud_msg->header.frame_id = depth_registration_ && align_target_stream_ == OB_STREAM_COLOR
+                                         ? depth_aligned_frame_id_[DEPTH]
+                                         : optical_frame_id_[DEPTH];
   if (!cloud_frame_id_.empty()) {
-    frame_id = cloud_frame_id_;
+    point_cloud_msg->header.frame_id = cloud_frame_id_;
   }
-  point_cloud_msg->header.stamp = timestamp;
-  point_cloud_msg->header.frame_id = frame_id;
-  if (save_point_cloud_) {
-    save_point_cloud_ = false;
+  if (save_point_cloud_.exchange(false)) {
     auto now = std::time(nullptr);
+    std::tm local_time{};
+    localtime_r(&now, &local_time);
     std::stringstream ss;
-    ss << std::put_time(std::localtime(&now), "%Y%m%d_%H%M%S");
+    ss << std::put_time(&local_time, "%Y%m%d_%H%M%S");
     auto current_path = std::filesystem::current_path().string();
     std::string filename = current_path + "/point_cloud/points_" + ss.str() + ".ply";
     if (!std::filesystem::exists(current_path + "/point_cloud")) {
@@ -6347,19 +7034,21 @@ void OBCameraNode::publishDepthPointCloud(const std::shared_ptr<ob::FrameSet> &f
     }
   }
   recordStreamStatus("depth/points", point_cloud_msg->header.stamp);
-  depth_cloud_pub_->publish(std::move(point_cloud_msg));
+  if (use_intra_process_) {
+    depth_cloud_pub_->publish(std::move(point_cloud_msg));
+  } else {
+    // Inter-process publish consumes the message before returning; keep its capacity.
+    depth_cloud_pub_->publish(*point_cloud_msg);
+  }
 }
 
-void OBCameraNode::publishColoredPointCloud(const std::shared_ptr<ob::FrameSet> &frame_set) {
-  if (!depth_registration_cloud_pub_ ||
-      depth_registration_cloud_pub_->get_subscription_count() == 0 ||
-      !enable_colored_point_cloud_ || !frame_set) {
-    return;
-  }
+void OBCameraNode::publishColoredPointCloud(const std::shared_ptr<ob::FrameSet> &frame_set,
+                                            int decimation_factor) {
+  const bool physis = pid_ == PHYSIS_257G_PID;
   std::lock_guard<decltype(point_cloud_mutex_)> point_cloud_msg_lock(point_cloud_mutex_);
 
   auto depth_frame = frame_set->depthFrame();
-  auto color_frame = frame_set->colorFrame();
+  auto color_frame = physis ? frame_set->getFrame(OB_FRAME_COLOR_LEFT) : frame_set->colorFrame();
 
   if (!depth_frame || !color_frame) {
     return;
@@ -6367,8 +7056,9 @@ void OBCameraNode::publishColoredPointCloud(const std::shared_ptr<ob::FrameSet> 
 
   auto depth_width = depth_frame->getWidth();
   auto depth_height = depth_frame->getHeight();
-  auto color_width = color_frame->getWidth();
-  auto color_height = color_frame->getHeight();
+  auto color_video = color_frame->as<ob::VideoFrame>();
+  auto color_width = color_video->getWidth();
+  auto color_height = color_video->getHeight();
   if (depth_width != color_width || depth_height != color_height) {
     RCLCPP_DEBUG(logger_, "Depth (%d x %d) and color (%d x %d) frame size mismatch", depth_width,
                  depth_height, color_width, color_height);
@@ -6394,31 +7084,58 @@ void OBCameraNode::publishColoredPointCloud(const std::shared_ptr<ob::FrameSet> 
   }
 
   color_point_cloud_filter_.setCameraParam(camera_params);
-  auto depth_scale = depth_frame->getValueScale();
-  color_point_cloud_filter_.setPositionDataScaled(depth_scale);
+  const float depth_scale = depth_frame->getValueScale() / 1000.0f;
+  color_point_cloud_filter_.setCoordinateDataScaled(depth_scale);
   color_point_cloud_filter_.setCreatePointFormat(OB_FORMAT_RGB_POINT);
-  color_point_cloud_filter_.setDecimationFactor(point_cloud_decimation_filter_factor_);
-  auto result_frame = color_point_cloud_filter_.process(frame_set);
+  color_point_cloud_filter_.setDecimationFactor(decimation_factor);
+  auto input = frame_set;
+  if (physis) {
+    // The SDK point cloud filter takes OB_FRAME_COLOR. Keep the left buffer and calibration.
+    auto sdk_color = ob::FrameFactory::createVideoFrameFromBuffer(
+        OB_FRAME_COLOR, color_video->getFormat(), color_width, color_height, color_video->getData(),
+        [color_video](uint8_t *) {}, color_video->getDataSize());
+    sdk_color->setStreamProfile(color_video->getStreamProfile());
+    input = ob::FrameFactory::createFrameSet();
+    input->pushFrame(depth_frame);
+    input->pushFrame(sdk_color);
+  }
+  auto result_frame = color_point_cloud_filter_.process(input);
   if (!result_frame) {
     RCLCPP_ERROR_STREAM(logger_, "Failed to process depth frame");
     return;
   }
   auto point_size = result_frame->dataSize() / sizeof(OBColorPoint);
+  if (point_size == 0) {
+    RCLCPP_WARN_THROTTLE(logger_, *node_->get_clock(), 5000,
+                         "No points in SDK colored point cloud");
+    return;
+  }
   auto *point_cloud = static_cast<OBColorPoint *>(result_frame->data());
-  auto width = color_frame->getWidth() / point_cloud_decimation_filter_factor_;
-  auto height = color_frame->getHeight() / point_cloud_decimation_filter_factor_;
+  auto width = static_cast<uint32_t>(point_size);
+  uint32_t height = 1;
+  if (ordered_pc_) {
+    const auto points_frame = result_frame->as<ob::PointsFrame>();
+    width = points_frame->getWidth();
+    height = points_frame->getHeight();
+    if (static_cast<size_t>(width) * height != point_size) {
+      RCLCPP_ERROR_STREAM_THROTTLE(logger_, *node_->get_clock(), 5000,
+                                   "SDK colored point cloud dimensions "
+                                       << width << " x " << height << " do not match point count "
+                                       << point_size);
+      return;
+    }
+  }
   auto point_cloud_msg = std::make_unique<sensor_msgs::msg::PointCloud2>();
   sensor_msgs::PointCloud2Modifier modifier(*point_cloud_msg);
   modifier.setPointCloud2FieldsByString(1, "xyz");
-  modifier.resize(width * height);
-  point_cloud_msg->width = width;
-  point_cloud_msg->height = height;
   std::string format_str = "rgb";
   point_cloud_msg->point_step =
       addPointField(*point_cloud_msg, format_str, 1, sensor_msgs::msg::PointField::FLOAT32,
                     static_cast<int>(point_cloud_msg->point_step));
+  modifier.resize(point_size);
+  point_cloud_msg->width = width;
+  point_cloud_msg->height = height;
   point_cloud_msg->row_step = point_cloud_msg->width * point_cloud_msg->point_step;
-  point_cloud_msg->data.resize(point_cloud_msg->height * point_cloud_msg->row_step);
   sensor_msgs::PointCloud2Iterator<float> iter_x(*point_cloud_msg, "x");
   sensor_msgs::PointCloud2Iterator<float> iter_y(*point_cloud_msg, "y");
   sensor_msgs::PointCloud2Iterator<float> iter_z(*point_cloud_msg, "z");
@@ -6426,16 +7143,14 @@ void OBCameraNode::publishColoredPointCloud(const std::shared_ptr<ob::FrameSet> 
   sensor_msgs::PointCloud2Iterator<uint8_t> iter_g(*point_cloud_msg, "g");
   sensor_msgs::PointCloud2Iterator<uint8_t> iter_b(*point_cloud_msg, "b");
   size_t valid_count = 0;
-  static const float MIN_DISTANCE = 20.0;
-  static const float MAX_DISTANCE = 10000.0;
-  static float min_depth = MIN_DISTANCE / depth_scale;
-  static float max_depth = MAX_DISTANCE / depth_scale;
   for (size_t i = 0; i < point_size; i++) {
-    bool valid_point = point_cloud[i].z >= min_depth && point_cloud[i].z <= max_depth;
+    // Distance limits are handled by depth filters; only reject invalid points here.
+    bool valid_point = point_cloud[i].z > 0.0f && std::isfinite(point_cloud[i].x) &&
+                       std::isfinite(point_cloud[i].y) && std::isfinite(point_cloud[i].z);
     if (valid_point || ordered_pc_) {
-      *iter_x = static_cast<float>(point_cloud[i].x / 1000.0);
-      *iter_y = static_cast<float>(point_cloud[i].y / 1000.0);
-      *iter_z = static_cast<float>(point_cloud[i].z / 1000.0);
+      *iter_x = point_cloud[i].x;
+      *iter_y = point_cloud[i].y;
+      *iter_z = point_cloud[i].z;
       *iter_r = static_cast<uint8_t>(point_cloud[i].r);
       *iter_g = static_cast<uint8_t>(point_cloud[i].g);
       *iter_b = static_cast<uint8_t>(point_cloud[i].b);
@@ -6445,18 +7160,18 @@ void OBCameraNode::publishColoredPointCloud(const std::shared_ptr<ob::FrameSet> 
   }
 
   if (valid_count == 0) {
-    RCLCPP_WARN(logger_, "No valid points in point cloud");
+    RCLCPP_WARN_THROTTLE(logger_, *node_->get_clock(), 5000, "No valid points in point cloud");
     return;
   }
   if (!ordered_pc_) {
     point_cloud_msg->is_dense = true;
-    point_cloud_msg->width = valid_count;
-    point_cloud_msg->height = 1;
     modifier.resize(valid_count);
-    point_cloud_msg->row_step = point_cloud_msg->width * point_cloud_msg->point_step;
   }
   auto frame_timestamp = getFrameTimestampUs(depth_frame);
-  std::string frame_id = optical_frame_id_[COLOR];
+  const auto color_stream = physis ? COLOR_LEFT : COLOR;
+  std::string frame_id = depth_registration_ && align_target_stream_ == OB_STREAM_DEPTH
+                             ? optical_frame_id_[DEPTH]
+                             : optical_frame_id_[color_stream];
   if (!cloud_frame_id_.empty()) {
     frame_id = cloud_frame_id_;
   }
@@ -6690,48 +7405,50 @@ void OBCameraNode::setDepthAutoExposureROI() {
   depth_ae_roi_last_height_ = height_[DEPTH];
 }
 
-void OBCameraNode::setColorAutoExposureROI() {
-  if (color_ae_roi_last_width_ == width_[COLOR] && color_ae_roi_last_height_ == height_[COLOR]) {
+void OBCameraNode::setColorAutoExposureROI(const stream_index_pair &stream_index) {
+  const int width = width_[stream_index];
+  const int height = height_[stream_index];
+  if (!enable_stream_[stream_index] || width <= 0 || height <= 0) {
+    return;
+  }
+  if (color_ae_roi_last_width_ == width && color_ae_roi_last_height_ == height) {
     return;
   }
   if (color_ae_roi_left_ == -1 && color_ae_roi_top_ == -1 && color_ae_roi_right_ == -1 &&
       color_ae_roi_bottom_ == -1) {
     RCLCPP_DEBUG(logger_, "Color AE ROI is not configured; preserving device-managed ROI");
-    color_ae_roi_last_width_ = width_[COLOR];
-    color_ae_roi_last_height_ = height_[COLOR];
+    color_ae_roi_last_width_ = width;
+    color_ae_roi_last_height_ = height;
     return;
   }
   if (isGemini301SeriesPID(pid_) && ae_reference_stream_ == "depth") {
     RCLCPP_WARN_STREAM(logger_, "Skip setting color AE ROI because AE Reference Stream is depth");
-    color_ae_roi_last_width_ = width_[COLOR];
-    color_ae_roi_last_height_ = height_[COLOR];
+    color_ae_roi_last_width_ = width;
+    color_ae_roi_last_height_ = height;
     return;
   }
   if (device_->isPropertySupported(OB_STRUCT_COLOR_AE_ROI, OB_PERMISSION_READ_WRITE)) {
     auto config = OBRegionOfInterest();
     config.x0_left = 0;
     config.y0_top = 0;
-    config.x1_right = static_cast<int16_t>(width_[COLOR] - 1);
-    config.y1_bottom = static_cast<int16_t>(height_[COLOR] - 1);
+    config.x1_right = static_cast<int16_t>(width - 1);
+    config.y1_bottom = static_cast<int16_t>(height - 1);
     uint32_t data_size = sizeof(config);
     if (color_ae_roi_left_ != -1) {
       config.x0_left = (color_ae_roi_left_ < 0) ? 0 : color_ae_roi_left_;
-      config.x0_left =
-          (color_ae_roi_left_ > width_[COLOR] - 1) ? width_[COLOR] - 1 : config.x0_left;
+      config.x0_left = (color_ae_roi_left_ > width - 1) ? width - 1 : config.x0_left;
     }
     if (color_ae_roi_top_ != -1) {
       config.y0_top = (color_ae_roi_top_ < 0) ? 0 : color_ae_roi_top_;
-      config.y0_top = (color_ae_roi_top_ > height_[COLOR] - 1) ? height_[COLOR] - 1 : config.y0_top;
+      config.y0_top = (color_ae_roi_top_ > height - 1) ? height - 1 : config.y0_top;
     }
     if (color_ae_roi_right_ != -1) {
       config.x1_right = (color_ae_roi_right_ < 0) ? 0 : color_ae_roi_right_;
-      config.x1_right =
-          (color_ae_roi_right_ > width_[COLOR] - 1) ? width_[COLOR] - 1 : config.x1_right;
+      config.x1_right = (color_ae_roi_right_ > width - 1) ? width - 1 : config.x1_right;
     }
     if (color_ae_roi_bottom_ != -1) {
       config.y1_bottom = (color_ae_roi_bottom_ < 0) ? 0 : color_ae_roi_bottom_;
-      config.y1_bottom =
-          (color_ae_roi_bottom_ > height_[COLOR] - 1) ? height_[COLOR] - 1 : config.y1_bottom;
+      config.y1_bottom = (color_ae_roi_bottom_ > height - 1) ? height - 1 : config.y1_bottom;
     }
     device_->setStructuredData(OB_STRUCT_COLOR_AE_ROI, reinterpret_cast<const uint8_t *>(&config),
                                sizeof(config));
@@ -6741,8 +7458,8 @@ void OBCameraNode::setColorAutoExposureROI() {
                                                        << ", " << config.y0_top << ", "
                                                        << config.y1_bottom);
   }
-  color_ae_roi_last_width_ = width_[COLOR];
-  color_ae_roi_last_height_ = height_[COLOR];
+  color_ae_roi_last_width_ = width;
+  color_ae_roi_last_height_ = height;
 }
 
 uint64_t OBCameraNode::getFrameTimestampUs(const std::shared_ptr<ob::Frame> &frame) {
@@ -6768,9 +7485,10 @@ void OBCameraNode::onNewFrameSetCallback(std::shared_ptr<ob::FrameSet> frame_set
   if (frame_set == nullptr) {
     return;
   }
-  if (timestamp_csv_logger_ && timestamp_csv_logger_->imageEnabled()) {
-    const auto frame_set_arrival_system_us = getSystemNowUs();
-    const auto frame_set_arrival_steady_us = getSteadyNowUs();
+  const bool log_images = timestamp_csv_logger_ && timestamp_csv_logger_->imageEnabled();
+  const auto frame_set_arrival_system_us = log_images ? getSystemNowUs() : 0;
+  const auto frame_set_arrival_steady_us = log_images ? getSteadyNowUs() : 0;
+  if (log_images) {
     auto final_color_frame = frame_set->getFrame(OB_FRAME_COLOR);
     auto final_depth_frame = frame_set->getFrame(OB_FRAME_DEPTH);
     const bool track_color = enable_stream_[COLOR] && static_cast<bool>(final_color_frame);
@@ -6803,9 +7521,11 @@ void OBCameraNode::onNewFrameSetCallback(std::shared_ptr<ob::FrameSet> frame_set
       publishStaticTransforms();
       tf_published_ = true;
     }
-    auto device_info = device_->getDeviceInfo();
-    CHECK_NOTNULL(device_info);
     auto depth_frame = frame_set->getFrame(OB_FRAME_DEPTH);
+    if (enable_sdk_confidence_) {
+      publishConfidenceFrame(frame_set->getFrame(OB_FRAME_CONFIDENCE), frame_set_arrival_system_us,
+                             frame_set_arrival_steady_us);
+    }
     auto color_frame = frame_set->getFrame(OB_FRAME_COLOR);
     auto left_ir_frame = frame_set->getFrame(OB_FRAME_IR_LEFT);
     auto right_ir_frame = frame_set->getFrame(OB_FRAME_IR_RIGHT);
@@ -6816,9 +7536,13 @@ void OBCameraNode::onNewFrameSetCallback(std::shared_ptr<ob::FrameSet> frame_set
     if (depth_frame) {
       setDisparitySearchOffset();
       setDepthAutoExposureROI();
-      depth_frame = processDepthFrameFilter(depth_frame);
+      if (!physis_raw_disparity_) {
+        depth_frame = processDepthFrameFilter(depth_frame);
+        if (depth_frame) {
+          frame_set->pushFrame(depth_frame);
+        }
+      }
       if (depth_frame) {
-        frame_set->pushFrame(depth_frame);
         fps_counter_depth_->tick();
       }
     }
@@ -6827,19 +7551,22 @@ void OBCameraNode::onNewFrameSetCallback(std::shared_ptr<ob::FrameSet> frame_set
       depth_frame = frame_set->getFrame(OB_FRAME_DEPTH);
       color_frame = frame_set->getFrame(OB_FRAME_COLOR);
     }
-    if (color_frame) {
-      setColorAutoExposureROI();
+    if (color_frame && (pid_ != PHYSIS_257G_PID || enable_stream_[COLOR])) {
+      setColorAutoExposureROI(COLOR);
       color_frame = processColorFrameFilter(color_frame);
       frame_set->pushFrame(color_frame);
       fps_counter_color_->tick();
     }
     if (left_color_frame) {
-      setColorAutoExposureROI();
+      setColorAutoExposureROI(pid_ == PHYSIS_257G_PID ? COLOR_LEFT : COLOR);
       left_color_frame = processColorFrameFilter(left_color_frame);
       frame_set->pushFrame(left_color_frame);
       fps_counter_left_color_->tick();
     }
     if (right_color_frame) {
+      if (pid_ == PHYSIS_257G_PID && !enable_stream_[COLOR_LEFT]) {
+        setColorAutoExposureROI(COLOR_RIGHT);
+      }
       right_color_frame = processColorFrameFilter(right_color_frame);
       frame_set->pushFrame(right_color_frame);
       fps_counter_right_color_->tick();
@@ -6860,7 +7587,58 @@ void OBCameraNode::onNewFrameSetCallback(std::shared_ptr<ob::FrameSet> frame_set
         frame_set->pushFrame(ir_frame);
       }
     }
-    if (depth_registration_ && align_filter_ && depth_frame) {
+    if (pid_ == PHYSIS_257G_PID && depth_registration_ && align_filter_) {
+      if (depth_frame && left_color_frame) {
+        if (align_target_stream_ == OB_STREAM_COLOR) {
+          publishRawDepthImage(depth_frame);
+          align_filter_->setAlignToStreamProfile(left_color_frame->getStreamProfile());
+          auto aligned = align_filter_->process(depth_frame);
+          if (!aligned) {
+            RCLCPP_ERROR_THROTTLE(logger_, *node_->get_clock(), 1000,
+                                  "Failed to align P257G depth to left color");
+            return;
+          }
+          depth_frame = aligned;
+          frame_set->pushFrame(depth_frame);
+        } else {
+          // Use only the reference color frame so right color and confidence stay native.
+          auto color_for_alignment = left_color_frame;
+          if (isColorFrameDecodeRequired(left_color_frame)) {
+            ob::FormatConvertFilter converter;
+            if (setupFormatConvertType(left_color_frame->getFormat(), converter)) {
+              color_for_alignment = converter.process(left_color_frame);
+            } else {
+              color_for_alignment.reset();
+            }
+            if (!color_for_alignment) {
+              RCLCPP_ERROR_THROTTLE(logger_, *node_->get_clock(), 1000,
+                                    "Failed to convert P257G left color for alignment");
+              return;
+            }
+          }
+          auto input = ob::FrameFactory::createFrameSet();
+          input->pushFrame(depth_frame);
+          input->pushFrame(color_for_alignment);
+          auto aligned = align_filter_->process(input);
+          left_color_frame =
+              aligned ? aligned->as<ob::FrameSet>()->getFrame(OB_FRAME_COLOR_LEFT) : nullptr;
+          if (!left_color_frame) {
+            RCLCPP_ERROR_THROTTLE(logger_, *node_->get_clock(), 1000,
+                                  "Failed to align P257G left color to depth");
+            return;
+          }
+          // Keep the depth camera's distortion model as well as its coefficients.
+          left_color_frame->getStreamProfile()->as<ob::VideoStreamProfile>()->setDistortion(
+              depth_frame->getStreamProfile()->as<ob::VideoStreamProfile>()->getDistortion());
+          frame_set->pushFrame(left_color_frame);
+        }
+      } else if (align_target_stream_ == OB_STREAM_DEPTH) {
+        left_color_frame.reset();
+      } else if (depth_frame) {
+        publishRawDepthImage(depth_frame);
+        return;
+      }
+    } else if (depth_registration_ && align_filter_ && depth_frame) {
       if (align_target_stream_ == OB_STREAM_COLOR) {
         publishRawDepthImage(depth_frame);
       }
@@ -6925,6 +7703,9 @@ void OBCameraNode::onNewFrameSetCallback(std::shared_ptr<ob::FrameSet> frame_set
       if (!enable_stream_[stream_index]) {
         continue;
       }
+      if (pid_ == PHYSIS_257G_PID && stream_index == COLOR_LEFT && !left_color_frame) {
+        continue;
+      }
       auto frame_type = STREAM_TYPE_TO_FRAME_TYPE.at(stream_index.first);
       auto updated_frame = frame_set->getFrame(frame_type);
       if (!updated_frame || !updated_frame->is<ob::VideoFrame>()) {
@@ -6934,7 +7715,10 @@ void OBCameraNode::onNewFrameSetCallback(std::shared_ptr<ob::FrameSet> frame_set
 
       // For D2C, avoid logging an early unaligned depth frame before align target is available.
       if (stream_index == DEPTH && depth_registration_) {
-        auto align_target_frame_type = STREAM_TYPE_TO_FRAME_TYPE.at(align_target_stream_);
+        auto target = pid_ == PHYSIS_257G_PID && align_target_stream_ == OB_STREAM_COLOR
+                          ? OB_STREAM_COLOR_LEFT
+                          : align_target_stream_;
+        auto align_target_frame_type = STREAM_TYPE_TO_FRAME_TYPE.at(target);
         auto align_target_frame = frame_set->getFrame(align_target_frame_type);
         if (!align_target_frame || !align_target_frame->is<ob::VideoFrame>()) {
           continue;
@@ -6949,14 +7733,15 @@ void OBCameraNode::onNewFrameSetCallback(std::shared_ptr<ob::FrameSet> frame_set
       logFrameInfoOnce(stream_index, updated_video);
     }
 
+    // The cloud filter reads SDK frames directly and never uses the image decoder buffers.
+    if (depth_frame) {
+      enqueuePointCloudFrame(frame_set);
+    }
     if (enable_stream_[COLOR] && color_frame) {
       enqueueColorFrame(color_frame_queue_, color_frame_queue_lock_, color_frame_queue_cv_,
                         color_frame_queue_stats_, color_frame_queue_max_frames_, frame_set,
                         "color");
-    } else {
-      publishPointCloud(frame_set);
     }
-
     if (enable_stream_[COLOR_LEFT] && left_color_frame) {
       enqueueColorFrame(left_color_frame_queue_, left_color_frame_queue_lock_,
                         left_color_frame_queue_cv_, left_color_frame_queue_stats_,
@@ -7014,6 +7799,25 @@ void OBCameraNode::logFrameInfoOnce(const stream_index_pair &stream_index,
                                   << " Format: " << video_frame->getFormat());
 }
 
+void OBCameraNode::onNewPointCloudFrameCallback() {
+  while (true) {
+    PointCloudJob job;
+    {
+      std::unique_lock<std::mutex> lock(point_cloud_queue_lock_);
+      point_cloud_queue_cv_.wait(lock, [this]() {
+        return stop_point_cloud_thread_ || !is_running_.load() ||
+               pending_point_cloud_job_.frame_set;
+      });
+      if (stop_point_cloud_thread_ || !is_running_.load() || !rclcpp::ok()) {
+        break;
+      }
+      job = std::move(pending_point_cloud_job_);
+    }
+    publishPointCloud(job);
+  }
+  RCLCPP_DEBUG_STREAM(logger_, "Point cloud thread exited");
+}
+
 void OBCameraNode::onNewColorFrameCallback() {
   while (enable_stream_[COLOR] && rclcpp::ok() && is_running_.load() &&
          !stop_color_frame_threads_.load()) {
@@ -7041,7 +7845,6 @@ void OBCameraNode::onNewColorFrameCallback() {
     try {
       is_color_frame_decoded_ = decodeColorFrameToBuffer(frameSet->colorFrame(), rgb_buffer_);
       onNewFrameCallback(frameSet->colorFrame(), COLOR);
-      publishPointCloud(frameSet);
     } catch (const std::exception &e) {
       if (!rclcpp::ok() || !is_running_.load() || stop_color_frame_threads_.load()) {
         break;
@@ -7200,9 +8003,9 @@ bool OBCameraNode::isColorFrameDecodeRequired(const std::shared_ptr<ob::Frame> &
     return false;
   }
   const auto format = frame->getFormat();
-  if (format == OB_FORMAT_RGB || format == OB_FORMAT_BGR || format == OB_FORMAT_RGB888 ||
-      format == OB_FORMAT_RGBA || format == OB_FORMAT_BGRA || format == OB_FORMAT_Y16 ||
-      format == OB_FORMAT_Y8) {
+  if (isPhysisRawColor(pid_, frame->getType(), format) || format == OB_FORMAT_RGB ||
+      format == OB_FORMAT_BGR || format == OB_FORMAT_RGB888 || format == OB_FORMAT_RGBA ||
+      format == OB_FORMAT_BGRA || format == OB_FORMAT_Y16 || format == OB_FORMAT_Y8) {
     return false;
   }
   return true;
@@ -7242,12 +8045,6 @@ bool OBCameraNode::decodeColorFrameToBuffer(const std::shared_ptr<ob::Frame> &fr
     has_subscriber = image_publishers_.at(stream_index)->get_subscription_count() > 0;
   }
   if (save_images_[stream_index]) {
-    has_subscriber = true;
-  }
-
-  if (frame->getType() == OB_FRAME_COLOR && enable_colored_point_cloud_ &&
-      depth_registration_cloud_pub_ &&
-      depth_registration_cloud_pub_->get_subscription_count() > 0) {
     has_subscriber = true;
   }
 
@@ -7373,11 +8170,12 @@ void OBCameraNode::onNewFrameCallback(const std::shared_ptr<ob::Frame> &frame,
       compressed_image_publishers_.count(stream_index) > 0 &&
       compressed_image_publishers_.at(stream_index);
   const bool has_image_subscriber = image_publishers_[stream_index]->get_subscription_count() > 0;
-  const bool uses_image_transport = !use_intra_process_;
-  const bool has_raw_image_subscriber = uses_image_transport
-                                            ? node_->count_subscribers(resolveStreamStatusTopic(
-                                                  stream_name_[stream_index] + "/image_raw")) > 0
-                                            : has_image_subscriber;
+  const bool raw_disparity = physis_raw_disparity_ && stream_index == DEPTH;
+  const bool uses_image_transport = !use_intra_process_ && !raw_disparity;
+  const auto image_topic = imageStreamName(stream_index) + "/image_raw";
+  const bool has_raw_image_subscriber =
+      uses_image_transport ? node_->count_subscribers(resolveStreamStatusTopic(image_topic)) > 0
+                           : has_image_subscriber;
   const bool has_compressed_image_subscriber =
       hasPassthroughCompressedImageSubscriber(stream_index);
   const bool has_image_transport_subscriber = uses_image_transport && has_image_subscriber;
@@ -7454,6 +8252,9 @@ void OBCameraNode::onNewFrameCallback(const std::shared_ptr<ob::Frame> &frame,
   std::string frame_id = optical_frame_id_[stream_index];
   if (depth_registration_ && align_target_stream_ == OB_STREAM_COLOR && stream_index == DEPTH) {
     frame_id = depth_aligned_frame_id_[stream_index];
+  } else if (pid_ == PHYSIS_257G_PID && depth_registration_ &&
+             align_target_stream_ == OB_STREAM_DEPTH && stream_index == COLOR_LEFT) {
+    frame_id = optical_frame_id_[DEPTH];
   }
   sensor_msgs::msg::CameraInfo camera_info{};
   if (color_info_manager_ && color_info_manager_->isCalibrated() && stream_index == COLOR) {
@@ -7511,7 +8312,22 @@ void OBCameraNode::onNewFrameCallback(const std::shared_ptr<ob::Frame> &frame,
   if (image.empty() || image.cols != width || image.rows != height) {
     image.create(height, width, image_format_[stream_index]);
   }
-  if (isColorFrameDecodeRequired(frame) && (has_image_subscriber || save_images_[stream_index])) {
+  if (raw_disparity && (video_frame->getFormat() != OB_FORMAT_Y16 || !video_frame->getData() ||
+                        video_frame->getDataSize() != image.total() * image.elemSize())) {
+    RCLCPP_ERROR_THROTTLE(logger_, *node_->get_clock(), 1000, "Invalid P257G raw disparity frame");
+    record_image_publish_skipped();
+    return;
+  }
+  if (isPhysisRawColor(pid_, frame->getType(), frame->getFormat())) {
+    if (!convertUnpackedRaw10ToMono8(static_cast<const uint8_t *>(video_frame->getData()),
+                                     video_frame->getDataSize(), width, height, image)) {
+      RCLCPP_ERROR_THROTTLE(logger_, *node_->get_clock(), 1000,
+                            "Invalid Physis raw color frame size");
+      record_image_publish_skipped();
+      return;
+    }
+  } else if (isColorFrameDecodeRequired(frame) &&
+             (has_image_subscriber || save_images_[stream_index])) {
     if (frame->getType() == OB_FRAME_COLOR && !is_color_frame_decoded_) {
       RCLCPP_ERROR(logger_, "color frame is not decoded");
       record_image_publish_skipped();
@@ -7546,7 +8362,7 @@ void OBCameraNode::onNewFrameCallback(const std::shared_ptr<ob::Frame> &frame,
   cv::Mat image_to_publish = image;
   std::string image_encoding = encoding_[stream_index];
   uint32_t image_step = width * unit_step_size_[stream_index];
-  if (stream_index == DEPTH) {
+  if (stream_index == DEPTH && !raw_disparity) {
     auto depth_scale = video_frame->as<ob::DepthFrame>()->getValueScale();
     image = image * depth_scale;
     image_to_publish = image;
@@ -7583,12 +8399,11 @@ void OBCameraNode::onNewFrameCallback(const std::shared_ptr<ob::Frame> &frame,
                                                    getSteadyNowUs());
     }
     if (has_raw_image_subscriber) {
-      recordStreamStatus(stream_name_[stream_index] + "/image_raw", image_msg->header.stamp);
+      recordStreamStatus(image_topic, image_msg->header.stamp);
     }
     if (has_image_transport_subscriber) {
       for (const auto &topic : compressedStreamStatusTopics(stream_index)) {
-        if (has_explicit_compressed_publisher &&
-            topic == stream_name_[stream_index] + "/image_raw/compressed") {
+        if (has_explicit_compressed_publisher && topic == image_topic + "/compressed") {
           continue;
         }
         if (node_->count_subscribers(resolveStreamStatusTopic(topic)) > 0) {
@@ -7690,7 +8505,7 @@ void OBCameraNode::saveImageToFile(const stream_index_pair &stream_index, const 
     ss << "_" << std::setw(6) << std::setfill('0') << us.count();
     const auto output_directory = std::filesystem::current_path() / "image";
     auto fps = fps_[stream_index];
-    const std::string file_name = stream_name_[stream_index] + "_" +
+    const std::string file_name = imageStreamName(stream_index) + "_" +
                                   std::to_string(image_msg.width) + "x" +
                                   std::to_string(image_msg.height) + "_" + std::to_string(fps) +
                                   "hz_" + ss.str() + "_" + std::to_string(index);
@@ -7735,11 +8550,28 @@ void OBCameraNode::saveImageToFile(const stream_index_pair &stream_index, const 
     }
 
     cv::Mat png_image = image_to_save.empty() ? raw_image : image_to_save;
-    if (stream_index == DEPTH && colorizer_mode_ == "none") {
+    if (stream_index == DEPTH && !physis_raw_disparity_ && colorizer_mode_ == "none") {
       // Keep the ROS topic raw in none mode, but save a viewable depth preview.
       auto depth_preview = colorizeDepthImage(png_image, "gray");
       if (!depth_preview.empty()) {
         png_image = std::move(depth_preview);
+      }
+    } else if ((stream_index == INFRA0 || stream_index == INFRA1 || stream_index == INFRA2) &&
+               png_image.type() == CV_16UC1 && frame) {
+      // Scale only the PNG preview. Keep the same brightness scale across frames.
+      try {
+        const auto bits = frame->as<ob::VideoFrame>()->getPixelAvailableBitSize();
+        if (bits >= 8 && bits <= 16) {
+          cv::Mat ir_preview;
+          png_image.convertTo(ir_preview, CV_8UC1, 255.0 / ((1u << bits) - 1));
+          png_image = std::move(ir_preview);
+        } else {
+          RCLCPP_WARN_STREAM(logger_, "Invalid IR bit depth " << static_cast<int>(bits)
+                                                              << ", saving original PNG");
+        }
+      } catch (const std::exception &e) {
+        RCLCPP_WARN_STREAM(logger_,
+                           "Failed to create IR preview, saving original PNG: " << e.what());
       }
     }
     if (png_image.empty()) {
@@ -8306,7 +9138,8 @@ bool OBCameraNode::setupFormatConvertType(OBFormat format, ob::FormatConvertFilt
 
 bool OBCameraNode::isGemini435LePID(uint32_t pid) { return pid == GEMINI_435Le_PID; }
 bool OBCameraNode::isPublishMetaData(uint32_t pid) {
-  return isGemini330SeriesPID(pid) || isGemini435LePID(pid) || isGemini301SeriesPID(pid);
+  return isGemini330SeriesPID(pid) || isGemini435LePID(pid) || isGemini301SeriesPID(pid) ||
+         pid == PHYSIS_257G_PID || pid == PHYSIS_157G_PID;
 }
 
 bool OBCameraNode::isDabaiASeriesForHwD2C(uint32_t pid) {

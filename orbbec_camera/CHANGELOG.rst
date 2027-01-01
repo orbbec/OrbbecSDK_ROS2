@@ -5,6 +5,30 @@ Changelog for package orbbec_camera
 Forthcoming
 -----------
 
+2.10.11 (2026-12-24)
+--------------------
+**OrbbecSDK Version: v2.10.8**
+
+* Add support for the `Physis Series <https://www.orbbec.com/physis-series/>`_ of robotic cameras. Both models use wide-angle lenses and global shutter RGB sensors.
+
+  - **Physis 157g** (launch file ``physis_157g.launch.py``, recommended firmware ``1.1.2``) is a compact monocular camera. Mount it on a robot's head or wrist to capture color images from different viewpoints.
+  - **Physis 257g** (launch file ``physis_257g.launch.py``, recommended firmware ``1.6.63``) captures stereo color images. The SDK's AI Depth Engine runs on the host and generates depth maps from the left and right images.
+  - On Physis 257g, use ``stereo_model_type`` to select the depth model, ``stereo_rectify_mode`` to choose the rectification mode, and ``confidence_threshold`` to set the confidence threshold.
+    Use ``enable_confidence`` to control confidence image output. Set ``disparity_to_depth_mode`` to ``disable`` for raw disparity or ``SW`` for depth.
+  - **Platform and driver requirements** — Both cameras require a `supported NVIDIA Jetson platform <https://doc.orbbec.com/documentation/Physis%20Series%20Documentation/Platform%20Compatibility>`_ and a compatible GMSL2 deserializer board.
+    For JetPack 6.2, install the `Orbbec GMSL driver <https://github.com/orbbec/MIPI_Camera_Platform_Driver>`_ v1.2.25.
+
+* Add support for DaBai DCW, DaBai DW, and DaBai DW2 cameras running UVC firmware.
+* Add the ``enable_temperature_compensation`` parameter for supported devices, including Physis 257g and Gemini 435Le.
+* Include confidence stream statistics in ``device_status`` and record confidence frame timestamps in CSV logs.
+* Improve depth and colored point cloud generation and publishing performance to reduce the impact on image publishing.
+* Reduce startup time when launching multiple cameras in parallel.
+* Improve OpenNI serial number matching, device reboot handling, and GMSL camera reconnection after firmware updates.
+* Fix buffer sizing for decimated point clouds and use the depth optical frame for colored point clouds in C2D mode.
+* Fix overly dark IR images saved as PNG files.
+* Fix other known issues and improve driver stability.
+* Remove the fixed distance limits of 20 mm to 10,000 mm for published point clouds. Use the depth threshold filter to restrict the range.
+
 2.10.7 (2026-11-10)
 -------------------
 * Fix empty depth ``/compressed`` data by defaulting to PNG compression.

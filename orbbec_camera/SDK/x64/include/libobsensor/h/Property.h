@@ -745,6 +745,16 @@ typedef enum {
     OB_STRUCT_DEVICE_TEMPERATURE = 1003,
 
     /**
+     * @brief Device temperature compensation coefficients
+     */
+    OB_STRUCT_DEVICE_TEMPERATURE_COEFF = 1004,
+
+    /**
+     * @brief Left and right RGB temperature information
+     */
+    OB_STRUCT_DEVICE_RGB_TEMPERATURE = 1010,
+
+    /**
      * @brief TOF exposure threshold range
      */
     OB_STRUCT_TOF_EXPOSURE_THRESHOLD_CONTROL = 1024,
@@ -834,6 +844,11 @@ typedef enum {
      * @brief Color sensor synchronized exposure parameter structure
      */
     OB_STRUCT_COLOR_SYNCED_EXPOSURE_PARAM = 1077,
+
+    /**
+     * @brief Right color sensor AE ROI configuration
+     */
+    OB_STRUCT_COLOR_RIGHT_AE_ROI = 1079,
 
     /**
      * @brief Device IP address configuration v2
@@ -1021,6 +1036,71 @@ typedef enum {
      * @brief Color camera WB control
      */
     OB_PROP_COLOR_WB_CTRL_INT = 2053,
+
+    /**
+     * @brief Left/right color settings synchronization, settable only when all video streams are stopped.
+     */
+    OB_PROP_COLOR_SETTINGS_SYNC_BOOL = 2054,
+
+    /**
+     * @brief Right color camera auto exposure maximum exposure time
+     */
+    OB_PROP_COLOR_RIGHT_AE_MAX_EXPOSURE_INT = 2056,
+
+    /**
+     * @brief Right color camera auto exposure
+     */
+    OB_PROP_COLOR_RIGHT_AUTO_EXPOSURE_BOOL = 2058,
+
+    /**
+     * @brief Right color camera exposure
+     */
+    OB_PROP_COLOR_RIGHT_EXPOSURE_INT = 2059,
+
+    /**
+     * @brief Right color camera gain
+     */
+    OB_PROP_COLOR_RIGHT_GAIN_INT = 2060,
+
+    /**
+     * @brief Right color camera auto white balance
+     */
+    OB_PROP_COLOR_RIGHT_AUTO_WHITE_BALANCE_BOOL = 2061,
+
+    /**
+     * @brief Right color camera white balance
+     */
+    OB_PROP_COLOR_RIGHT_WHITE_BALANCE_INT = 2062,
+
+    /**
+     * @brief Right color camera brightness
+     */
+    OB_PROP_COLOR_RIGHT_BRIGHTNESS_INT = 2063,
+
+    /**
+     * @brief Right color camera sharpness
+     */
+    OB_PROP_COLOR_RIGHT_SHARPNESS_INT = 2064,
+
+    /**
+     * @brief Right color camera saturation
+     */
+    OB_PROP_COLOR_RIGHT_SATURATION_INT = 2065,
+
+    /**
+     * @brief Right color camera contrast
+     */
+    OB_PROP_COLOR_RIGHT_CONTRAST_INT = 2066,
+
+    /**
+     * @brief Right color camera backlight compensation
+     */
+    OB_PROP_COLOR_RIGHT_BACKLIGHT_COMPENSATION_INT = 2067,
+
+    /**
+     * @brief Right color camera power line frequency
+     */
+    OB_PROP_COLOR_RIGHT_POWER_LINE_FREQUENCY_INT = 2068,
 
     /**
      * @brief Software disparity to depth

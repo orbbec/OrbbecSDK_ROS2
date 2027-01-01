@@ -49,6 +49,13 @@ def load_parameters(context, args):
     for key, value in default_params.items():
         if key in skip_convert:
             result[key] = value
+        elif key == 'enable_temperature_compensation':
+            if value in ('', None):
+                continue
+            value = convert_value(value)
+            if not isinstance(value, bool):
+                raise ValueError('enable_temperature_compensation must be empty, true or false')
+            result[key] = value
         elif 'enable_pub_plugins' in key:
             if isinstance(value, str):
                 if value.startswith('[') and value.endswith(']'):
@@ -260,6 +267,8 @@ def generate_launch_description():
         DeclareLaunchArgument('enable_right_ir_undistortion', default_value='false'),
         DeclareLaunchArgument('config_file_path', default_value=''),
         DeclareLaunchArgument('enable_heartbeat', default_value='false'),
+        DeclareLaunchArgument('enable_temperature_compensation', default_value='',
+                              description='true or false. Empty keeps the device setting.'),
         DeclareLaunchArgument('enable_firmware_log', default_value='false'),
         DeclareLaunchArgument('monitor_poll_interval_sec', default_value='-1'),
         DeclareLaunchArgument('gmsl_trigger_fps', default_value='3000'),

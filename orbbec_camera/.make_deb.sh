@@ -15,7 +15,7 @@ ORBBEC_PACKAGE := ros-$(ROS_DISTRO)-orbbec-camera
 ORBBEC_LIB_DIR := $(CURDIR)/debian/$(ORBBEC_PACKAGE)/opt/ros/$(ROS_DISTRO)/lib
 
 override_dh_shlibdeps:
-	dh_shlibdeps -Xlibengine_infer_encry.so -l$(ORBBEC_LIB_DIR) -- --ignore-missing-info
+	dh_shlibdeps -Xlibengine_infer_encry.so -Xlibstereo_model.so -Xlibstereo_runtime_plugins.so -l$(ORBBEC_LIB_DIR) -- --ignore-missing-info
 EOF
 
 PARALLEL=$(nproc)

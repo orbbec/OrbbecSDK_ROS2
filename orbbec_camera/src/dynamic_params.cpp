@@ -48,6 +48,8 @@ Parameters::~Parameters() noexcept {
       node_->undeclare_parameter(param.first);
     } catch (const rclcpp::exceptions::InvalidParameterTypeException &e) {
       // ignore
+    } catch (const rclcpp::exceptions::ParameterImmutableException &) {
+      // Read-only declarations are released with the driver node.
     } catch (const std::exception &e) {
       RCLCPP_ERROR_STREAM(logger_, e.what());
     }

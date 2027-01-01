@@ -27,7 +27,6 @@
 #include <orbbec_camera_msgs/msg/device_status.hpp>
 
 #include "libobsensor/ObSensor.hpp"
-#include <pthread.h>
 #include <std_srvs/srv/empty.hpp>
 #include <backward_ros/backward.hpp>
 #include "libobsensor/hpp/Device.hpp"
@@ -66,6 +65,9 @@ class OBCameraNodeDriver : public rclcpp::Node {
   void startDevice(const std::shared_ptr<ob::DeviceList>& list);
 
   void connectNetDevice(const std::string& net_device_ip, int net_device_port);
+
+  bool tryBeginDeviceConnection();
+  void finishDeviceConnection();
 
   void onDeviceConnected(const std::shared_ptr<ob::DeviceList>& device_list);
 
@@ -128,10 +130,6 @@ class OBCameraNodeDriver : public rclcpp::Node {
   std::condition_variable reset_device_cond_;
   std::atomic_bool reset_device_flag_{false};
   std::chrono::steady_clock::time_point last_reset_device_completion_time_;
-  pthread_mutex_t* orb_device_lock_ = nullptr;
-  pthread_mutexattr_t orb_device_lock_attr_;
-  uint8_t* orb_device_lock_shm_addr_ = nullptr;
-  int orb_device_lock_shm_fd_ = -1;
   // net config
   std::string net_device_ip_;
   int net_device_port_ = 0;
